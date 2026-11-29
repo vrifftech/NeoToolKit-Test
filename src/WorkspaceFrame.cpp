@@ -416,8 +416,8 @@ neomodules::Panel* WorkspaceFrame::ensureEditor(EditorKind kind) {
     case EditorKind::Modules:modules_=createModuleEditorPanel(editors_,context,games);panel=modules_;break;
     case EditorKind::Gui:guis_=neogui::ui::createEditorPanel(editors_,context);panel=guis_;break;
     case EditorKind::Items:items_=createItemEditorPanel(editors_,context,games);panel=items_;break;
-    case EditorKind::Placeables:placeables_=createObjectEditorPanel(editors_,context,2044);panel=placeables_;break;
-    case EditorKind::Creatures:creatures_=createObjectEditorPanel(editors_,context,2027);panel=creatures_;break;
+    case EditorKind::Placeables:placeables_=createObjectEditorPanel(editors_,context,2044,games);panel=placeables_;break;
+    case EditorKind::Creatures:creatures_=createObjectEditorPanel(editors_,context,2027,games);panel=creatures_;break;
     case EditorKind::Stores:stores_=createStoreEditorPanel(editors_,context,games,[this](auto resource,auto archive){openSnapshot(std::move(resource),{},false,std::move(archive));});panel=stores_;break;
     case EditorKind::Textures:textures_=neotpc::ui::createEditorPanel(editors_,context);panel=textures_;break;
     case EditorKind::Archives:
@@ -560,7 +560,7 @@ bool WorkspaceFrame::openSnapshot(neoshared::ResourceDocument resource,const std
     normalizeResourceTypeForEditor(resource);
     ensureEditor(selected);
     neoshared::ResourceResolverFactory resources;
-    if(selected==EditorKind::Gui||selected==EditorKind::Placeables||selected==EditorKind::Creatures||selected==EditorKind::Models)
+    if(selected==EditorKind::Gui||selected==EditorKind::Models)
         resources=captureSourceResources(resource,archive);
     bool ok=false;
     switch(selected) {
@@ -570,8 +570,8 @@ bool WorkspaceFrame::openSnapshot(neoshared::ResourceDocument resource,const std
     case EditorKind::Gff:ok=structured_->openResource(std::move(resource));break;
     case EditorKind::Gui:ok=guis_->openResource(std::move(resource),std::move(resources));break;
     case EditorKind::Items:showEditor(selected);ok=items_->openResource(std::move(resource),std::move(archive));break;
-    case EditorKind::Placeables:showEditor(selected);ok=placeables_->openResource(std::move(resource),std::move(resources));break;
-    case EditorKind::Creatures:showEditor(selected);ok=creatures_->openResource(std::move(resource),std::move(resources));break;
+    case EditorKind::Placeables:showEditor(selected);ok=placeables_->openResource(std::move(resource),std::move(archive));break;
+    case EditorKind::Creatures:showEditor(selected);ok=creatures_->openResource(std::move(resource),std::move(archive));break;
     case EditorKind::Dialogues:ok=dialogues_->openResource(std::move(resource));break;
     case EditorKind::Journals:ok=journals_->openResource(std::move(resource));break;
     case EditorKind::Models:

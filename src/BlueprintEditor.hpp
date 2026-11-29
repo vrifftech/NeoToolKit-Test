@@ -23,6 +23,7 @@ class BlueprintPanel final : public wxPanel {
 public:
     enum class StockAction {Duplicate,Remove,Infinite};
     struct Actions {
+        ObjectEditor::Mutate mutate;
         std::function<void(const std::string&,const std::string&,const std::string&,const std::string&)> edit;
         std::function<void(neoshared::ResourceDocument,const neomdl::ResourceResolver&)> addItem;
         std::function<void(StockAction,std::size_t,bool)> stock;

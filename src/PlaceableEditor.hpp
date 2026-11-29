@@ -1,6 +1,7 @@
 #pragma once
 
 #include "NeoModulePanel.hpp"
+#include "ArchiveContext.hpp"
 #include <core/AreaLoadTables.hpp>
 #include <core/ModelDocument.hpp>
 #include <core/CreatureAppearance.hpp>
@@ -14,10 +15,13 @@ namespace neomdl::ui {class ModelCanvas;}
 
 namespace neotoolkit {
 
+class CreatureLists;
+
 class ObjectEditor final : public wxPanel {
 public:
     using Edit=std::function<void(const std::string&,const std::string&,const std::string&,const std::string&)>;
-    ObjectEditor(wxWindow* parent,std::uint16_t type,Edit edit);
+    using Mutate=std::function<void(const std::function<void(neogff::GffModel&)>&,const std::string&)>;
+    ObjectEditor(wxWindow* parent,std::uint16_t type,Edit edit,Mutate mutate={});
     std::uint16_t type() const noexcept {return type_;}
     ~ObjectEditor() override;
     void open(const neogff::GffStruct& root,neomdl::ResourceResolver resolver,neomdl::model::GameVersion game);
@@ -46,6 +50,8 @@ private:
     std::vector<std::string> creatureKey_;
     std::optional<neomdl::CreatureAppearanceState> creatureState_;
     std::optional<neomdl::CreatureAppearance> creatureAppearance_;
+    CreatureLists* lists_{};
+    std::string resourceErrors_,previewStatus_;
     wxChoice* animationPicker_{};
     neomdl::ui::ModelCanvas* canvas_{};
     wxStaticText* status_{};
@@ -57,9 +63,9 @@ class ObjectEditorPanel : public neomodules::Panel {
 public:
     using Panel::Panel;
     virtual bool openFile(const std::filesystem::path& path)=0;
-    virtual bool openResource(neoshared::ResourceDocument resource,neoshared::ResourceResolverFactory resources={})=0;
+    virtual bool openResource(neoshared::ResourceDocument resource,std::shared_ptr<ArchiveContext> archive={})=0;
 };
-ObjectEditorPanel* createObjectEditorPanel(wxWindow* parent,neomodules::Context context,std::uint16_t type);
+ObjectEditorPanel* createObjectEditorPanel(wxWindow* parent,neomodules::Context context,std::uint16_t type,GameResources games);
 
 // Materialize an omitted optional property only when the user edits it.
 void editBlueprintField(neogff::GffModel& model,const std::string& path,const std::string& type,const std::string& value);

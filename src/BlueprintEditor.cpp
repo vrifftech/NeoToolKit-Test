@@ -159,7 +159,7 @@ void BlueprintPanel::open(std::uint16_t type,neomdl::model::GameVersion game,con
     if(object) {
         if(!object_||object_->type()!=type) {
             if(object_) {object_->clear();GetSizer()->Detach(object_);object_->Destroy();}
-            object_=new ObjectEditor(this,type,actions_.edit);GetSizer()->Add(object_,1,wxEXPAND|wxALL,4);
+            object_=new ObjectEditor(this,type,actions_.edit,actions_.mutate);GetSizer()->Add(object_,1,wxEXPAND|wxALL,4);
         }
         object_->Show();object_->Enable();object_->open(root,resolver,game);
     } else if(object_) {object_->clear();object_->Hide();}

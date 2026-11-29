@@ -1134,6 +1134,10 @@ void ModuleEditor::editBlueprint() {
             stage(resource);fields_->activateResource(resource.source.identity);fields_->refreshActiveDocument();fields_->selectField(path);
             recordEdit("Edit blueprint "+label);requestPreview();
         };
+        actions.mutate=[this](const auto& change,const auto& label){
+            rememberSelection();auto& resource=resources_.at(blueprintKey_);change(*resource.model);
+            stage(resource);fields_->activateResource(resource.source.identity);fields_->refreshActiveDocument();recordEdit(label);requestPreview();
+        };
         actions.addItem=[this](ResourceDocument item,const neomdl::ResourceResolver& resolver){
             rememberSelection();const auto name=importTemplate(std::move(item),resolver);auto& resource=resources_.at(blueprintKey_);auto& root=*resource.model->gff().root();
             if(!root.GetFieldByLabel("ItemList"))root.AddField(std::make_unique<neogff::GffList>("ItemList"));
