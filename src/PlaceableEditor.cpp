@@ -1,6 +1,7 @@
 #include <gff/GffText.hpp>
 #include "PlaceableEditor.hpp"
 #include "CreatureLists.hpp"
+#include "CreatureTooltips.hpp"
 #include "wx/ModelCanvas.hpp"
 #include <core/ObjectVisualState.hpp>
 #include <wx/button.h>
@@ -14,7 +15,9 @@
 #include <wx/splitter.h>
 #include <wx/stattext.h>
 #include <wx/textctrl.h>
+#include <wx/wupdlock.h>
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 
 namespace neotoolkit {
@@ -30,7 +33,8 @@ int englishId(const neogff::GffLocalizedStringField* value) {
 }
 }
 
-ObjectEditor::ObjectEditor(wxWindow* parent,std::uint16_t type,Edit edit,Mutate mutate):wxPanel(parent),edit_(std::move(edit)),type_(type) {
+ObjectEditor::ObjectEditor(wxWindow* parent,std::uint16_t type,Edit edit,Mutate mutate):wxPanel(parent),edit_(std::move(edit)),type_(type),previewTimer_(this) {
+    Bind(wxEVT_TIMER,[this](wxTimerEvent&){tickCreaturePreview();},previewTimer_.GetId());
     auto* box=new wxBoxSizer(wxVERTICAL);auto* split=new wxSplitterWindow(this,wxID_ANY,wxDefaultPosition,wxDefaultSize,wxSP_LIVE_UPDATE);
     auto* tabs=new wxChoicebook(split,wxID_ANY);wxScrolledWindow* pages[6];wxFlexGridSizer* layouts[6];
     const char* placeableNames[]={"General","Locks / traps","Durability","Scripts"};
@@ -43,10 +47,13 @@ ObjectEditor::ObjectEditor(wxWindow* parent,std::uint16_t type,Edit edit,Mutate 
     }
     const auto add=[&](int page,const char* name,const char* type,const char* label,Kind kind=Kind::Text,double minimum=0,double maximum=255,double initial=0,bool k2=false) {
         const auto index=rows_.size();auto* pane=pages[page];auto* layout=layouts[page];wxWindow* control;
+        std::string tooltip;
+        if(type_==2027)tooltip=creatureFieldTooltip(std::string(name).substr(0,16)+(kind==Kind::LocalizedRef?"(strref)":""));
+        if(kind==Kind::Number||kind==Kind::LocalizedRef)tooltip+=(tooltip.empty()?"":"\n")+std::string("Accepted range: ")+wxui::toStd(wxString::Format("%g to %g",minimum,maximum));
         if(kind==Kind::Flag) {
             layout->AddSpacer(1);auto* flag=new wxCheckBox(pane,wxID_ANY,wxui::toWx(label));control=flag;flag->Bind(wxEVT_CHECKBOX,[this,index](wxCommandEvent&){commit(index);});
         } else {
-            auto* title=new wxStaticText(pane,wxID_ANY,wxui::toWx(label));title->Wrap(FromDIP(140));layout->Add(title,0,wxLEFT|wxRIGHT|wxTOP,6);
+            auto* title=new wxStaticText(pane,wxID_ANY,wxui::toWx(label));title->Wrap(FromDIP(140));title->SetToolTip(wxui::toWx(tooltip));layout->Add(title,0,wxLEFT|wxRIGHT|wxTOP,6);
             if(kind==Kind::Choice) {
                 auto* choice=new wxChoice(pane,wxID_ANY);control=choice;choice->Bind(wxEVT_CHOICE,[this,index](wxCommandEvent&){commit(index);});
             } else if(kind==Kind::Number||kind==Kind::LocalizedRef) {
@@ -55,7 +62,6 @@ ObjectEditor::ObjectEditor(wxWindow* parent,std::uint16_t type,Edit edit,Mutate 
                 value->Bind(wxEVT_TEXT_ENTER,[this,index](wxCommandEvent&){commit(index);});
                 value->Bind(wxEVT_TEXT,[this,index](wxCommandEvent&){rows_[index].edited=true;});
                 value->Bind(wxEVT_KILL_FOCUS,[this,index](wxFocusEvent& event){if(rows_[index].edited)commit(index);event.Skip();});
-                value->SetToolTip(wxui::toWx("Accepted range: "+wxui::toStd(wxString::Format("%g to %g",minimum,maximum))));
             } else if(kind==Kind::Color) {
                 auto* color=new wxColourPickerCtrl(pane,wxID_ANY,*wxWHITE);control=color;color->Bind(wxEVT_COLOURPICKER_CHANGED,[this,index](wxColourPickerEvent&){commit(index);});
             } else {
@@ -69,11 +75,12 @@ ObjectEditor::ObjectEditor(wxWindow* parent,std::uint16_t type,Edit edit,Mutate 
         control->Bind(wxEVT_MOUSEWHEEL,[pane](wxMouseEvent& event){
             pane->Scroll(-1,pane->GetScrollPos(wxVERTICAL)-event.GetWheelRotation()/event.GetWheelDelta()*event.GetLinesPerAction());
         });
-        rows_.push_back({std::string(name).substr(0,16),type,label,kind,control,initial,k2,{}});layout->Add(control,0,wxALL|((kind==Kind::Number||kind==Kind::LocalizedRef||kind==Kind::Flag)?int(wxALIGN_LEFT):int(wxEXPAND)),6);
+        control->SetToolTip(wxui::toWx(tooltip));
+        rows_.push_back({std::string(name).substr(0,16),type,label,kind,control,initial,k2,{},false,std::move(tooltip)});layout->Add(control,0,wxALL|((kind==Kind::Number||kind==Kind::LocalizedRef||kind==Kind::Flag)?int(wxALIGN_LEFT):int(wxEXPAND)),6);
     };
     const auto loc=[&](const char* field,const char* label,int page=0) {
         add(page,field,"CExoLocString",(std::string(label)+" (English)").c_str(),Kind::LocalizedText);
-        rows_.back().control->SetToolTip("Embedded English text. A valid TLK reference takes precedence in game. Other languages are available in View GFF.");
+        if(type_!=2027)rows_.back().control->SetToolTip("Embedded English text. A valid TLK reference takes precedence in game. Other languages are available in View GFF.");
         add(page,field,"CExoLocString",(std::string(label)+" TLK reference (-1 = embedded text)").c_str(),Kind::LocalizedRef,-1,4294967294.0,-1);
     };
     add(0,"Tag","CExoString","Tag");
@@ -82,17 +89,14 @@ ObjectEditor::ObjectEditor(wxWindow* parent,std::uint16_t type,Edit edit,Mutate 
         add(0,"Conversation","ResRef","Conversation");
         add(0,"Gender","BYTE","Gender",Kind::Choice);
         for(const auto* label:{"Male","Female","Both","Other","None"}) {auto& row=rows_.back();static_cast<wxChoice*>(row.control)->Append(label);row.values.push_back(unsigned(row.values.size()));}
-        add(0,"Race","BYTE","Race — racialtypes.2da",Kind::Choice,0,255,6);
+        add(0,"Race","BYTE","Race: racialtypes.2da",Kind::Choice,0,255,6);
         add(0,"GoodEvil","BYTE","Alignment (0 dark / 100 light)",Kind::Number,0,100,0);
-        add(1,"Appearance_Type","WORD","Appearance — appearance.2da",Kind::Choice);
-        add(5,"Phenotype","INT","Legacy body variation",Kind::Number,-2147483648.0,2147483647.0);
-        add(5,"Appearance_Head","BYTE","Legacy head number",Kind::Number,1,255,1);
-        add(5,"DuplicatingHead","BYTE","Head override — heads.2da",Kind::Choice,0,255,255);
+        add(1,"Appearance_Type","WORD","Appearance: appearance.2da",Kind::Choice);
+        add(5,"DuplicatingHead","BYTE","Head override: heads.2da",Kind::Choice,0,255,255);
         add(5,"UseBackupHead","BYTE","Use backup head",Kind::Flag);
-        rows_.back().control->SetToolTip("Uses the appearance's backup head when no explicit head override is selected.");
         for(const auto& item:std::vector<std::pair<const char*,const char*>>{{"Plot","Plot / invulnerable"},{"Min1HP","Cannot fall below 1 HP"},{"PartyInteract","Party interaction"},{"NotReorienting","Do not turn toward dialogue speaker"},{"StealthMode","Start in stealth"}})
             add(3,item.first,"BYTE",item.second,Kind::Flag);
-        for(const auto& item:std::vector<std::pair<const char*,const char*>>{{"IsPC","Use player-character rules"},{"Interruptable","Interruptible"},{"Disarmable","Disarmable"},{"Commandable","Accept commands"}})
+        for(const auto& item:std::vector<std::pair<const char*,const char*>>{{"IsPC","Use player-character rules"},{"Disarmable","Disarmable"},{"Commandable","Accept commands"}})
             add(5,item.first,"BYTE",item.second,Kind::Flag,0,1,1);
         add(1,"Hologram","BYTE","Hologram (K2)",Kind::Flag,0,1,0,true);
         for(const auto& item:std::vector<std::pair<const char*,const char*>>{{"IgnoreCrePath","Ignore creature paths (K2)"},{"WillNotRender","Do not render (K2)"}})add(5,item.first,"BYTE",item.second,Kind::Flag,0,1,0,true);
@@ -101,15 +105,14 @@ ObjectEditor::ObjectEditor(wxWindow* parent,std::uint16_t type,Edit edit,Mutate 
         add(2,"NaturalAC","BYTE","Natural armor class",Kind::Number);
         for(const auto& item:std::vector<std::pair<const char*,const char*>>{{"HitPoints","Base hit points"},{"CurrentHitPoints","Starting base hit points"},{"ForcePoints","Base Force points"},{"CurrentForce","Starting base Force points"}}) {
             add(2,item.first,"SHORT",item.second,Kind::Number,-32768,32767,std::string(item.first).find("HitPoints")!=std::string::npos?1:0);
-            rows_.back().control->SetToolTip("Base value before ability modifiers and other bonuses. K2 autobalancing can rescale and refill hit points on spawn.");
         }
         for(const auto& item:std::vector<std::pair<const char*,const char*>>{{"fortbonus","Fortitude bonus"},{"refbonus","Reflex bonus"},{"willbonus","Will bonus"}})add(2,item.first,"SHORT",item.second,Kind::Number,-32768,32767);
-        add(2,"MovementRate","BYTE","Movement rate — creaturespeed.2da",Kind::Choice);
+        add(2,"MovementRate","BYTE","Movement rate: creaturespeed.2da",Kind::Choice);
         for(const auto& script:std::vector<std::pair<const char*,const char*>>{
             {"ScriptHeartbeat","On heartbeat"},{"ScriptOnNotice","On perception"},{"ScriptSpellAt","On spell cast at creature"},
             {"ScriptAttacked","On attacked"},{"ScriptDamaged","On damaged"},{"ScriptDisturbed","On inventory disturbed"},
             {"ScriptEndRound","On combat round ended"},{"ScriptDialogue","On dialogue"},{"ScriptSpawn","On spawn"},
-            {"ScriptRested","On rested"},{"ScriptDeath","On death"},{"ScriptUserDefine","On user-defined event"},
+            {"ScriptDeath","On death"},{"ScriptUserDefine","On user-defined event"},
             {"ScriptOnBlocked","On movement blocked"},{"ScriptEndDialogue","On dialogue ended"}})add(4,script.first,"ResRef",script.second);
         add(0,"FactionID","WORD","Faction",Kind::Choice,0,65535,65535);
         add(0,"Gold","DWORD","Credits",Kind::Number,0,4294967295.0);
@@ -117,15 +120,12 @@ ObjectEditor::ObjectEditor(wxWindow* parent,std::uint16_t type,Edit edit,Mutate 
         add(5,"Chemicals","DWORD","Chemicals (K2)",Kind::Number,0,4294967295.0,0,true);
         add(1,"PortraitId","WORD","Portrait ID",Kind::Number,0,65535,65535);
         add(1,"Portrait","ResRef","Custom portrait");
-        rows_.back().control->SetToolTip("Used when Portrait ID is 65534 or 65535.");
         add(1,"SoundSetFile","WORD","Soundset ID",Kind::Number,0,65535,65535);
         add(5,"Experience","DWORD","Accumulated experience",Kind::Number,0,4294967295.0);
-        rows_.back().control->SetToolTip("The creature's own experience, not the reward for defeating it.");
         add(5,"SkillPoints","WORD","Unspent skill points",Kind::Number,0,65535);
         add(2,"ChallengeRating","FLOAT","Challenge rating",Kind::Number,-3.402823466e38,3.402823466e38);
         add(5,"BonusForcePoints","INT","Bonus Force points (K2)",Kind::Number,-2147483648.0,2147483647.0,0,true);
         add(2,"MultiplierSet","BYTE","Autobalance set (K2)",Kind::Number,0,255,3,true);
-        rows_.back().control->SetToolTip("Row in autobalance.2da. Zero disables scaling; an omitted field uses row 3.");
         add(5,"CurrentForm","DWORD","Selected form (K2)",Kind::Number,0,4294967295.0,0,true);
         add(5,"BodyBag","BYTE","Loot-remains appearance",Kind::Choice);
         add(3,"PerceptionRange","BYTE","Perception range",Kind::Choice,0,255,11);
@@ -133,7 +133,7 @@ ObjectEditor::ObjectEditor(wxWindow* parent,std::uint16_t type,Edit edit,Mutate 
         lists_=new CreatureLists(tabs,std::move(mutate));tabs->AddPage(lists_,"Abilities / equipment");
     } else {
     loc("LocName","Name");loc("Description","Description");
-    add(0,"Appearance","DWORD","Appearance — placeables.2da",Kind::Choice);
+    add(0,"Appearance","DWORD","Appearance: placeables.2da",Kind::Choice);
     add(0,"Conversation","ResRef","Conversation");
     for(const auto& item:std::vector<std::pair<const char*,const char*>>{{"Useable","Usable"},{"Static","Static"},{"Plot","Plot / invulnerable"},{"HasInventory","Has inventory"},{"PartyInteract","Party interaction"},{"DieWhenEmpty","Destroy when empty"},{"LightState","Light on"},{"Open","Open"}})
         add(0,item.first,"BYTE",item.second,Kind::Flag,0,1,std::string(item.first)=="LightState"?1:0);
@@ -151,7 +151,7 @@ ObjectEditor::ObjectEditor(wxWindow* parent,std::uint16_t type,Edit edit,Mutate 
     }
     add(1,"OpenLockDiffMod","CHAR","Open lock modifier (K2)",Kind::Number,-128,127,0,true);
     for(const auto& item:std::vector<std::pair<const char*,const char*>>{{"TrapFlag","Trapped"},{"TrapDetectable","Trap detectable"},{"TrapDisarmable","Trap disarmable"},{"TrapOneShot","One-shot trap"}})add(1,item.first,"BYTE",item.second,Kind::Flag);
-    add(1,"TrapType","BYTE","Trap type — traps.2da",Kind::Choice,0,255,255);
+    add(1,"TrapType","BYTE","Trap type: traps.2da",Kind::Choice,0,255,255);
     add(1,"TrapDetectDC","BYTE","Trap detection DC",Kind::Number);add(1,"DisarmDC","BYTE","Trap disarm DC",Kind::Number);
     add(2,"HP","SHORT","Maximum hit points",Kind::Number,-32768,32767);add(2,"CurrentHP","SHORT","Current hit points",Kind::Number,-32768,32767);
     add(2,"Min1HP","BYTE","Cannot fall below 1 HP",Kind::Flag);add(2,"NotBlastable","BYTE","Cannot be blasted open (K2)",Kind::Flag,0,1,0,true);
@@ -163,8 +163,10 @@ ObjectEditor::ObjectEditor(wxWindow* parent,std::uint16_t type,Edit edit,Mutate 
     for(int i=0;i<pageCount;++i)pages[i]->FitInside();
     auto* view=new wxPanel(split);auto* viewBox=new wxBoxSizer(wxVERTICAL);canvas_=new neomdl::ui::ModelCanvas(view);viewBox->Add(canvas_,1,wxEXPAND);
     auto* frame=new wxButton(view,wxID_ANY,"Frame model");viewBox->Add(frame,0,wxALL,5);frame->Bind(wxEVT_BUTTON,[this](wxCommandEvent&){canvas_->frameModel();});view->SetSizer(viewBox);
+    frame->SetToolTip("Adjust the preview camera to fit the creature or placeable in view.");
     if(type_==2027) {
         viewBox->Add(new wxStaticText(view,wxID_ANY,"Preview animation"),0,wxLEFT|wxRIGHT,6);animationPicker_=new wxChoice(view,wxID_ANY);viewBox->Add(animationPicker_,0,wxEXPAND|wxALL,6);
+        animationPicker_->SetToolTip("Play an animation on the preview model. This selection does not change the UTC.");
         animationPicker_->Bind(wxEVT_CHOICE,[this](wxCommandEvent&){const auto index=animationPicker_->GetSelection();canvas_->setAnimation(index>0?std::optional<std::size_t>(std::size_t(index-1)):std::nullopt,0,true,true);});
     }
     tabs->SetMinSize(FromDIP(wxSize(300,200)));split->SetMinimumPaneSize(FromDIP(300));split->SplitVertically(tabs,view,FromDIP(490));split->SetSashGravity(0);box->Add(split,1,wxEXPAND);
@@ -172,9 +174,10 @@ ObjectEditor::ObjectEditor(wxWindow* parent,std::uint16_t type,Edit edit,Mutate 
     status_=new wxStaticText(this,wxID_ANY,"Choose Game resources to load the preview.");status_->Wrap(FromDIP(950));box->Add(status_,0,wxEXPAND|wxALL,6);SetSizer(box);
 }
 
-ObjectEditor::~ObjectEditor() {clear();DestroyChildren();}
+ObjectEditor::~ObjectEditor() {clear();previewTimer_.Stop();if(loading_.valid())loading_.wait();DestroyChildren();}
 
 void ObjectEditor::loadChoices() {
+    wxWindowUpdateLocker lock(this);
     for(auto& row:rows_) {
         std::string file;unsigned maximum=256;
         if(row.field=="Appearance") {file="placeables";maximum=game_==neomdl::model::GameVersion::Kotor1?256u:2147483648u;}
@@ -188,10 +191,13 @@ void ObjectEditor::loadChoices() {
         else if(row.field=="PerceptionRange")file="ranges";
         else continue;
         auto* choice=static_cast<wxChoice*>(row.control);choice->Clear();row.values.clear();
-        if(row.field=="TrapType") {choice->Append(wxui::toWx("255 — No trap"));row.values.push_back(255);}
-        if(row.field=="DuplicatingHead") {choice->Append(wxui::toWx("255 — Use appearance head"));row.values.push_back(255);}
-        if(row.field=="MovementRate") {choice->Append(wxui::toWx("7 — From appearance"));row.values.push_back(7);}
-        if(row.field=="PerceptionRange") {choice->Append(wxui::toWx("11 — From appearance"));row.values.push_back(11);}
+        if(row.field=="TrapType") {choice->Append(wxui::toWx("255: No trap"));row.values.push_back(255);}
+        if(row.field=="DuplicatingHead") {choice->Append(wxui::toWx("255: Use appearance head"));row.values.push_back(255);}
+        if(row.field=="MovementRate") {choice->Append(wxui::toWx("7: From appearance"));row.values.push_back(7);}
+        if(row.field=="PerceptionRange") {choice->Append(wxui::toWx("11: From appearance"));row.values.push_back(11);}
+        // UTC tables are read by the preview worker. Failed reads are reported
+        // in resourceErrors_; keep the stored ID editable until tables arrive.
+        if(type_==2027&&!tables_.files.count(file))continue;
         try {
         const auto& table=tables_.table(file);
         if(row.field=="Race")maximum=static_cast<std::uint8_t>(table.rowCount());
@@ -199,15 +205,18 @@ void ObjectEditor::loadChoices() {
             if(row.field=="MovementRate"&&i==7)continue;
             if(row.field=="PerceptionRange"&&(i==11||i==12))continue;
             std::string label;neomdl::engine2da::getString(table,int(i),row.field=="MovementRate"?"2daname":"label",label);
-            if(row.field=="Appearance") {std::string model;neomdl::engine2da::getString(table,int(i),"modelname",model);label+=" — "+model;}
+            if(row.field=="Appearance") {std::string model;neomdl::engine2da::getString(table,int(i),"modelname",model);label+=": "+model;}
             if(row.field=="DuplicatingHead")neomdl::engine2da::getString(table,int(i),"head",label);
-            choice->Append(wxui::toWx(std::to_string(i)+" — "+label));row.values.push_back(unsigned(i));
+            choice->Append(wxui::toWx(std::to_string(i)+": "+label));row.values.push_back(unsigned(i));
         }
         } catch(const std::exception& e) {resourceErrors_+=file+".2da: "+e.what()+"\n";}
     }
 }
 
 void ObjectEditor::open(const neogff::GffStruct& root,neomdl::ResourceResolver resolver,neomdl::model::GameVersion game) {
+    if(previewCancel_)previewCancel_->store(true);
+    loadChoiceTables_=type_==2027;creatureRequested_=false;
+    neomdl::ResourceLoadScope loading(neomdl::resourceLoadJob());
     game_=game;tables_={std::move(resolver),{}};modelName_.clear();animation_.reset();canvas_->setDocument(nullptr);document_.reset();creatureKey_.clear();creatureState_.reset();creatureAppearance_.reset();
     if(type_==2027) {animationPicker_->Clear();animationPicker_->Disable();}
     resourceErrors_.clear();loadChoices();if(lists_)lists_->setResources(tables_.resolver,game_);
@@ -215,6 +224,7 @@ void ObjectEditor::open(const neogff::GffStruct& root,neomdl::ResourceResolver r
 }
 
 void ObjectEditor::refresh(const neogff::GffStruct& root) {
+    neomdl::ResourceLoadScope loading(neomdl::resourceLoadJob());
     root_=&root;const bool k2=game_==neomdl::model::GameVersion::Kotor2;
     for(auto& row:rows_) {
         const auto* text=dynamic_cast<wxTextCtrl*>(row.control);
@@ -250,12 +260,11 @@ void ObjectEditor::refresh(const neogff::GffStruct& root) {
             if(row.field=="OpenLockDiff")row.values[0]=current!=3&&current!=4?current:0;
             const auto found=std::find(row.values.begin(),row.values.end(),current);
             static_cast<wxChoice*>(row.control)->SetSelection(found==row.values.end()?wxNOT_FOUND:int(found-row.values.begin()));
-            row.control->SetToolTip(wxui::toWx("Stored value: "+std::to_string(current)));
-            if(found==row.values.end()) {auto* choice=static_cast<wxChoice*>(row.control);choice->Append(wxui::toWx(std::to_string(current)+" — stored ID"));row.values.push_back(current);choice->SetSelection(int(row.values.size()-1));}
+            row.control->SetToolTip(wxui::toWx(row.tooltip+(row.tooltip.empty()?"":"\n")+"Stored value: "+std::to_string(current)));
+            if(found==row.values.end()) {auto* choice=static_cast<wxChoice*>(row.control);choice->Append(wxui::toWx(std::to_string(current)+": stored ID"));row.values.push_back(current);choice->SetSelection(int(row.values.size()-1));}
             if(row.field=="AnimationState")row.control->Enable(!number<neogff::GffByteField>(root,"Open")&&!field<neogff::GffIntField>(root,"Animation"));
             if(row.field=="PerceptionRange") {
                 row.control->Enable(!number<neogff::GffByteField>(root,"IsPC",1));
-                row.control->SetToolTip("NPC sight/hearing profile from ranges.2da. Player-character rules use the reserved PC profile instead.");
             }
         } else if(row.kind==Kind::LocalizedRef) {
             const auto* loc=field<neogff::GffLocalizedStringField>(root,row.field);
@@ -272,8 +281,9 @@ void ObjectEditor::refresh(const neogff::GffStruct& root) {
         row.edited=false;
     }
     if(lists_)lists_->refresh(root);
-    try {if(type_==2027)updateCreaturePreview();else updatePreview();}catch(const std::exception& e){canvas_->setDocument(nullptr);document_.reset();creatureKey_.clear();creatureState_.reset();creatureAppearance_.reset();modelName_.clear();animation_.reset();if(type_==2027) {animationPicker_->Clear();animationPicker_->Disable();}previewStatus_="Preview: "+std::string(e.what());}
-    status_->SetLabel(wxui::toWx(resourceErrors_+previewStatus_));status_->Wrap(std::max(FromDIP(300),GetClientSize().x-FromDIP(12)));
+    try {if(type_==2027)updateCreaturePreview();else updatePreview();}catch(const std::exception& e){canvas_->setDocument(nullptr);document_.reset();creatureState_.reset();creatureAppearance_.reset();modelName_.clear();animation_.reset();if(type_==2027) {animationPicker_->Clear();animationPicker_->Disable();}previewStatus_="Preview: "+std::string(e.what());}
+    const bool hidden=type_==2027&&document_&&game_==neomdl::model::GameVersion::Kotor2&&number<neogff::GffByteField>(root,"WillNotRender")&&!creatureRequested_&&!loading_.valid();
+    status_->SetLabel(wxui::toWx(resourceErrors_+(hidden?"Preview hidden by WillNotRender.":previewStatus_)));status_->Wrap(std::max(FromDIP(300),GetClientSize().x-FromDIP(12)));
     Layout();
 }
 
@@ -309,7 +319,7 @@ bool ObjectEditor::applyPending() {
 
 void ObjectEditor::updateCreaturePreview() {
     std::vector<std::string> key;
-    for(const auto* name:{"Tag","Appearance_Type","Gender","Race","GoodEvil","Phenotype","Appearance_Head","DuplicatingHead","UseBackupHead","PM_IsDisguised","PM_Appearance","WillNotRender"}) {
+    for(const auto* name:{"Tag","Appearance_Type","Gender","Race","GoodEvil","Phenotype","Appearance_Head","DuplicatingHead","UseBackupHead","PM_IsDisguised","PM_Appearance"}) {
         const auto* value=root_->GetFieldByLabel(name);key.push_back(value?std::to_string(value->fieldtype)+":"+value->GetString():std::string{});
     }
     // Saved creatures can contain embedded UTI data, including appearance properties.
@@ -320,33 +330,91 @@ void ObjectEditor::updateCreaturePreview() {
         }else if(const auto* list=dynamic_cast<const neogff::GffList*>(&value))for(const auto& child:list->allStructs())remember(*child);
     };
     if(const auto* equipment=root_->GetFieldByLabel("Equip_ItemList"))remember(*equipment);
-    if(key!=creatureKey_||!document_) {
-        std::vector<std::string> diagnostics;
-        auto state=neomdl::readCreatureAppearance(*root_,false,tables_.resolver,diagnostics,neomdl::resourceLoadJob(),game_);
-        const bool geometry=!creatureState_||neomdl::creatureAppearanceChangesGeometry(*creatureState_,state);
-        auto appearance=neomdl::resolveCreatureAppearance(state,tables_.resolver,geometry?nullptr:&*creatureAppearance_);
-        const bool replace=geometry||appearance.appearance!=creatureAppearance_->appearance;
-        if(replace) {
-            auto document=neomdl::assembleCreatureAppearance(appearance,tables_.resolver,":creature-editor");
-            canvas_->setDocument(nullptr);document_=std::move(document);canvas_->setDocument(document_.get());
-            animationPicker_->Clear();animationPicker_->Append("Bind pose");
-            for(std::size_t i=0;i<document_->animations().size();++i)animationPicker_->Append(wxui::toWx(document_->animation(i).name));
-            animationPicker_->SetSelection(0);animationPicker_->Enable();
-        } else {
-            std::string headTexture;for(const auto& item:appearance.attachments)if(item.kind==neomdl::VisualAttachmentKind::CreatureHead)headTexture=item.texture;
-            document_->applyVisualTextures(appearance.bodyTexture,headTexture);canvas_->refreshMaterials();
-        }
-        std::string message=appearance.bodyModel;
-        for(const auto& item:appearance.attachments)message+=" + "+item.model;
-        for(const auto& diagnostic:diagnostics)message+="\n"+diagnostic;
-        for(const auto& diagnostic:appearance.diagnostics)message+="\n"+diagnostic;
-        previewStatus_=message;creatureState_=std::move(state);creatureAppearance_=std::move(appearance);creatureKey_=std::move(key);
+    if(key!=creatureKey_) {
+        creatureKey_=std::move(key);creatureRequested_=true;
+        if(previewCancel_)previewCancel_->store(true);
+        previewStatus_="Loading creature preview...";canvas_->setLoading(true);animationPicker_->Disable();
+        previewTimer_.Start(50);
     }
+    if(!document_)return;
     neomdl::OwnerVisualEffects effects;
     effects.hologram=game_==neomdl::model::GameVersion::Kotor2&&number<neogff::GffByteField>(*root_,"Hologram");
     effects.instanceOpacity=game_==neomdl::model::GameVersion::Kotor2&&number<neogff::GffByteField>(*root_,"WillNotRender")?0.0f:1.0f;
     std::string error;for(std::size_t owner=0;owner<=document_->references().size();++owner)if(!canvas_->setOwnerVisualEffects(owner,effects,error))throw std::runtime_error(error);
-    if(effects.instanceOpacity==0)previewStatus_="Preview hidden by WillNotRender.";
+}
+
+void ObjectEditor::tickCreaturePreview() {
+    if(loading_.valid()&&loading_.wait_for(std::chrono::seconds(0))==std::future_status::ready) {
+        try {
+            auto result=loading_.get();
+            if(!previewCancel_->load()) {
+                if(result.choices) {
+                    tables_.files=std::move(result.tables.files);resourceErrors_=std::move(result.resourceErrors);
+                    loadChoiceTables_=false;loadChoices();
+                }
+                const auto selected=result.replace?0:animationPicker_->GetSelection();
+                const bool preserveCamera=bool(document_);
+                // Keep the previous document alive until the canvas releases it.
+                auto previous=std::move(document_);document_=std::move(result.document);
+                canvas_->setDocument(document_.get(),preserveCamera);
+                animationPicker_->Clear();
+                if(document_) {
+                    animationPicker_->Append("Bind pose");
+                    for(std::size_t i=0;i<document_->animations().size();++i)animationPicker_->Append(wxui::toWx(document_->animation(i).name));
+                    animationPicker_->SetSelection(selected);animationPicker_->Enable();
+                    if(selected>0)canvas_->setAnimation(std::size_t(selected-1),0,true,true);
+                    creatureState_=std::move(result.state);creatureAppearance_=std::move(result.appearance);
+                }else {creatureState_.reset();creatureAppearance_.reset();animationPicker_->Disable();}
+                previewStatus_=std::move(result.status);canvas_->setLoading(false);refresh(*root_);
+            }
+        } catch(const neoshared::bif::JobCancelled&) {
+            // A newer edit or document replaced this request.
+        } catch(const std::exception& e) {
+            if(!previewCancel_->load()) {
+                canvas_->setDocument(nullptr);document_.reset();creatureState_.reset();creatureAppearance_.reset();
+                animationPicker_->Clear();animationPicker_->Disable();previewStatus_="Preview: "+std::string(e.what());
+                canvas_->setLoading(false);refresh(*root_);
+            }
+        }
+    }
+    if(creatureRequested_&&!loading_.valid()) {
+        creatureRequested_=false;previewCancel_=std::make_shared<std::atomic<bool>>(false);
+        loading_=std::async(std::launch::async,[root=root_->Clone(),resolver=tables_.resolver,game=game_,
+            choices=loadChoiceTables_,priorState=creatureState_,priorAppearance=creatureAppearance_,
+            previous=document_,cancel=previewCancel_]() mutable {
+            neoshared::bif::JobControl job;job.cancelled=[cancel]{return cancel->load();};
+            // Share directory discovery across tables, equipment and every model.
+            neomdl::ResourceLoadScope work(job);CreaturePreview result;result.choices=choices;
+            result.tables.resolver=resolver;
+            if(choices)for(const auto* file:{"appearance","racialtypes","heads","creaturespeed","repute","bodybag","ranges"}) {
+                try {result.tables.table(file);}
+                catch(const neoshared::bif::JobCancelled&) {throw;}
+                catch(const std::exception& e) {result.resourceErrors+=std::string(file)+".2da: "+e.what()+"\n";}
+            }
+            try {
+                std::vector<std::string> diagnostics;
+                result.state=neomdl::readCreatureAppearance(static_cast<const neogff::GffStruct&>(*root),false,resolver,diagnostics,job,game);
+                const bool geometry=!priorState||neomdl::creatureAppearanceChangesGeometry(*priorState,result.state);
+                result.appearance=neomdl::resolveCreatureAppearance(result.state,resolver,geometry?nullptr:&*priorAppearance,job);
+                result.replace=geometry||result.appearance.appearance!=priorAppearance->appearance;
+                if(result.replace)result.document=neomdl::assembleCreatureAppearance(result.appearance,resolver,":creature-editor",job);
+                else {
+                    // Texture-only edits reuse the decoded geometry without
+                    // modifying the document currently displayed by the UI.
+                    result.document=std::make_shared<neomdl::ModelDocument>(*previous);
+                    std::string headTexture;for(const auto& item:result.appearance.attachments)if(item.kind==neomdl::VisualAttachmentKind::CreatureHead)headTexture=item.texture;
+                    result.document->applyVisualTextures(result.appearance.bodyTexture,headTexture);
+                }
+                result.status=result.appearance.bodyModel;
+                for(const auto& item:result.appearance.attachments)result.status+=" + "+item.model;
+                for(const auto& diagnostic:diagnostics)result.status+="\n"+diagnostic;
+                for(const auto& diagnostic:result.appearance.diagnostics)result.status+="\n"+diagnostic;
+            } catch(const neoshared::bif::JobCancelled&) {throw;}
+            catch(const std::exception& e) {result.document.reset();result.status="Preview: "+std::string(e.what());}
+            job.check();return result;
+        });
+    }
+    if(!loading_.valid()&&!creatureRequested_)previewTimer_.Stop();
 }
 
 void ObjectEditor::updatePreview() {
@@ -370,7 +438,7 @@ void ObjectEditor::updatePreview() {
                 canvas_->playAnimationRun(std::size_t(found-clips.begin()),command.playbackRate,command.runFlags);
             }
         }
-        previewStatus_=model+" — "+(diagnostic.empty()?command.animationName:diagnostic);
+        previewStatus_=model+": "+(diagnostic.empty()?command.animationName:diagnostic);
     }
     neomdl::OwnerVisualEffects effects;effects.colorShiftEnabled=game_==neomdl::model::GameVersion::Kotor2&&number<neogff::GffByteField>(*root_,"UseTweakColor");
     const auto color=number<neogff::GffUInt32Field>(*root_,"TweakColor");effects.colorShift={{float(color&255u)/255,float((color>>8u)&255u)/255,float((color>>16u)&255u)/255,1}};
@@ -378,6 +446,8 @@ void ObjectEditor::updatePreview() {
 }
 
 void ObjectEditor::clear() {
+    if(previewCancel_)previewCancel_->store(true);
+    creatureRequested_=false;canvas_->setLoading(false);
     if(lists_)lists_->clear();
     for(auto& row:rows_) {row.edited=false;if(auto* text=dynamic_cast<wxTextCtrl*>(row.control))text->DiscardEdits();}
     Enable(false);root_=nullptr;canvas_->setDocument(nullptr);document_.reset();modelName_.clear();animation_.reset();creatureKey_.clear();creatureState_.reset();creatureAppearance_.reset();

@@ -34,6 +34,7 @@ private:
     void setModFolder(const std::filesystem::path& path);
     bool gamePath(const std::filesystem::path& path) const;
     neoshared::ResourceResolver captureResources(const std::string& module={});
+    std::shared_ptr<neomdl::GameResourceSession> captureInstallation(const neoshared::game::GameInstall& installation);
     bool openSnapshot(neoshared::ResourceDocument resource,const std::string& editor,bool protectSession,std::shared_ptr<ArchiveContext> archive={});
     std::shared_ptr<neomdl::GameResourceSession> captureGameResources(const std::string& module,const std::filesystem::path& source={});
     neoshared::ResourceResolverFactory captureSourceResources(const neoshared::ResourceDocument&,const std::shared_ptr<ArchiveContext>& archive={});
@@ -57,6 +58,7 @@ private:
     std::array<neomodules::Panel*,kEditorCount> panels() const;
     std::shared_ptr<const neoshared::bif::ModFolder> modFolder_;
     std::shared_ptr<neomdl::GameResourceSession> resourceSession_;
+    std::vector<std::shared_ptr<neomdl::GameResourceSession>> installationSessions_;
     std::map<std::string,neoshared::ResourceResolver> resourceResolvers_;
     neobif::ui::BrowserPanel* browser_{};
     neo2da::ui::EditorPanel* tables_{};

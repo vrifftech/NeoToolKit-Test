@@ -7,7 +7,10 @@
 #include <core/CreatureAppearance.hpp>
 #include <gff/AppModel.hpp>
 #include <wx/panel.h>
+#include <wx/timer.h>
+#include <atomic>
 #include <functional>
+#include <future>
 
 class wxStaticText;
 class wxChoice;
@@ -35,11 +38,21 @@ private:
     struct Row {
         std::string field,type,label;Kind kind;wxWindow* control;
         double initial{};bool k2{};std::vector<unsigned> values;bool edited{};
+        std::string tooltip;
+    };
+    struct CreaturePreview {
+        neomdl::detail::AreaLoadTables tables;
+        neomdl::CreatureAppearanceState state;
+        neomdl::CreatureAppearance appearance;
+        std::shared_ptr<neomdl::ModelDocument> document;
+        std::string resourceErrors,status;
+        bool choices{},replace{};
     };
     bool commit(std::size_t index);
     void loadChoices();
     void updatePreview();
     void updateCreaturePreview();
+    void tickCreaturePreview();
     Edit edit_;
     std::uint16_t type_;
     const neogff::GffStruct* root_{};
@@ -50,6 +63,10 @@ private:
     std::vector<std::string> creatureKey_;
     std::optional<neomdl::CreatureAppearanceState> creatureState_;
     std::optional<neomdl::CreatureAppearance> creatureAppearance_;
+    wxTimer previewTimer_;
+    std::future<CreaturePreview> loading_;
+    std::shared_ptr<std::atomic<bool>> previewCancel_;
+    bool creatureRequested_{},loadChoiceTables_{};
     CreatureLists* lists_{};
     std::string resourceErrors_,previewStatus_;
     wxChoice* animationPicker_{};

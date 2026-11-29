@@ -17,6 +17,8 @@ public:
         auto* box=new wxBoxSizer(wxVERTICAL);auto* tools=new wxBoxSizer(wxHORIZONTAL);
         auto* save=save_=new wxButton(this,wxID_ANY,type_==2027?"Save UTC":"Save UTP");tools->Add(save,0,wxALL,4);
         auto* resources=resources_=new wxButton(this,wxID_ANY,"Game resources...");tools->Add(resources,0,wxALL,4);
+        save->SetToolTip(type_==2027?"Save edits to the current creature document.":"Save edits to the current placeable document.");
+        resources->SetToolTip("Choose the K1 or K2 installation used to resolve models, textures, text and rule tables for this document.");
         game_=new wxStaticText(this,wxID_ANY,"");tools->Add(game_,0,wxALIGN_CENTER_VERTICAL|wxALL,4);box->Add(tools,0,wxEXPAND);
         tabs_=new wxNotebook(this,wxID_ANY);
         editor_=new ObjectEditor(tabs_,type_,[this](const auto& path,const auto& type,const auto& value,const auto&) {
@@ -25,6 +27,7 @@ public:
         tabs_->AddPage(editor_,type_==2027?"Creature":"Placeable",true);
         auto child=context_;child.validateOutputs=[this](const auto& paths,const auto*,const auto& inputs){validateHostOutputs(paths,inputs);};
         fields_=neogff::ui::createEditorPanel(tabs_,std::move(child));tabs_->AddPage(fields_,"View GFF");
+        fields_->SetToolTip("Inspect and edit the complete GFF structure, including fields and translations outside the specialized editor.");
         box->Insert(0,fields_->moveDocumentTabs(this),0,wxEXPAND|wxLEFT|wxRIGHT,6);box->Add(tabs_,1,wxEXPAND);SetSizer(box);
         auto menus=fields_->takeMenus();
         for(std::size_t i=0;i<menus->GetMenuCount();++i)for(auto* entry:menus->GetMenu(i)->GetMenuItems())if(entry->GetItemLabelText()=="Save")saveId_=entry->GetId();
@@ -81,7 +84,7 @@ private:
             const auto extension=neomdl::resourceKey(neoshared::pathToUtf8(source.source.sourcePath.extension()));
             const auto directory=extension==(type_==2027?".utc":".utp")?source.source.sourcePath.parent_path():std::filesystem::path{};
             auto local=directory.empty()?neomdl::ResourceResolver{}:neomdl::directoryResources(directory);
-            auto game=source.game?source.game->resolver():neomdl::ResourceResolver([captured=context_.captureScopedResourceResolver(source.source.module)](const std::string& name,std::uint16_t type){return captured(name,type,{});});
+            auto game=source.game?source.game->resolver():neomdl::ResourceResolver([captured=context_.captureScopedResourceResolver(source.source.module)](const std::string& name,std::uint16_t type){return captured(name,type,neomdl::resourceLoadJob());});
             identity_=identity;selectedModel_=model;
             game_->SetLabel(source.game?(source.game->installation()->id=="kotor"?"Knights of the Old Republic":"The Sith Lords"):"Choose Game resources for a K1 or K2 preview");
             editor_->open(*model->gff().root(),[game=std::move(game),local=std::move(local),archive=source.archive,mod=context_.captureModFolder(),scope=source.source.module](const std::string& name,std::uint16_t type) {

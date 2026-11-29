@@ -6,13 +6,33 @@
 #include <neoshared/PathUtf8.hpp>
 #include <wx/dnd.h>
 #include <wx/menu.h>
+#include <wx/progdlg.h>
 #include <wx/stattext.h>
 #include <wx/weakref.h>
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cctype>
+#include <future>
 #include <utility>
 namespace neotoolkit {
 namespace {
+template<class Work> auto loadGameResources(wxWindow* parent,Work work) {
+    auto cancel=std::make_shared<std::atomic<bool>>(false);
+    auto pending=std::async(std::launch::async,[work=std::move(work),cancel] {
+        neoshared::bif::JobControl job;job.cancelled=[cancel]{return cancel->load();};
+        neomdl::ResourceLoadScope loading(job);
+        auto result=work(job);job.check();return result;
+    });
+    // Fast module mounts need no dialog. Longer reads keep the UI responsive.
+    if(pending.wait_for(std::chrono::milliseconds(100))!=std::future_status::ready) {
+        wxProgressDialog dialog("Loading game resources","Reading resource indexes...",100,parent,
+            wxPD_APP_MODAL|wxPD_CAN_ABORT|wxPD_AUTO_HIDE);
+        while(pending.wait_for(std::chrono::milliseconds(15))!=std::future_status::ready)
+            if(!dialog.Pulse(cancel->load()?"Cancelling...":"Reading resource indexes..."))cancel->store(true);
+    }
+    return pending.get();
+}
 enum { ID_Exit=wxID_HIGHEST+20000, ID_About, ID_Dark, ID_FontLarger, ID_FontSmaller, ID_FontReset, ID_ShowBrowser, ID_Open, ID_OpenLiveModule, ID_SetModFolder, ID_RefreshModFolder, ID_ClearModFolder, ID_ModFolderPath, ID_CloseEditor };
 class DropTarget final: public wxFileDropTarget {
 public:
@@ -58,7 +78,7 @@ WorkspaceFrame::WorkspaceFrame():wxFrame(nullptr,wxID_ANY,"NeoToolKit Test - Gam
     neomodules::Context browserContext;
     browserContext.embedded=true;browserContext.compact=false;
     browserContext.closeRequested=[this]{Close();};
-    browserContext.titleChanged=[this](const wxString& title){resourceSession_.reset();resourceResolvers_.clear();browserTitle_=title;if(activeEditor_==kEditorCount)SetTitle("NeoToolKit Test - "+title);};
+    browserContext.titleChanged=[this](const wxString& title){resourceSession_.reset();installationSessions_.clear();resourceResolvers_.clear();browserTitle_=title;if(activeEditor_==kEditorCount)SetTitle("NeoToolKit Test - "+title);};
     browser_=neobif::ui::createBrowserPanel(editors_,std::move(browserContext));
     editors_->AddPage(browser_,"NeoBIF",true);
     browser_->setArchiveOpenHandler([this](const auto& path,auto inputs){
@@ -135,7 +155,7 @@ WorkspaceFrame::~WorkspaceFrame() {
 void WorkspaceFrame::setModFolder(const std::filesystem::path& path) {
     wxBusyCursor busy;
     auto next=path.empty()?std::shared_ptr<const neoshared::bif::ModFolder>{}:std::make_shared<const neoshared::bif::ModFolder>(path);
-    modFolder_=std::move(next);resourceSession_.reset();resourceResolvers_.clear();settings_.writePath("Paths/ModFolder",modFolder_?modFolder_->root():std::filesystem::path{});
+    modFolder_=std::move(next);resourceSession_.reset();installationSessions_.clear();resourceResolvers_.clear();settings_.writePath("Paths/ModFolder",modFolder_?modFolder_->root():std::filesystem::path{});
     auto label=modFolder_?neosettings::pathToWx(modFolder_->root()):wxString("None");label.Replace("&","&&");
     GetMenuBar()->FindItem(ID_ModFolderPath)->SetItemLabel(label);
     GetMenuBar()->Enable(ID_RefreshModFolder,bool(modFolder_));GetMenuBar()->Enable(ID_ClearModFolder,bool(modFolder_));
@@ -154,23 +174,34 @@ neoshared::ResourceResolver WorkspaceFrame::captureResources(const std::string& 
         }
         for(const auto& saved:neogames::resolver().settings().readSaved(*neogames::findGame(install->id)))
             if(saved.installPath.lexically_normal()==install->installPath.lexically_normal()) {install=saved;break;}
-        wxBusyCursor busy;auto session=std::make_shared<neomdl::GameResourceSession>();std::string error;
-        if(!session->open(*install,error,{},modFolder_))throw std::runtime_error(error);
-        resourceSession_=std::move(session);
+        resourceSession_=captureInstallation(*install);
     }
     auto native=resourceSession_->resolver();
     if(!module.empty()) {
         const auto scopes=resourceSession_->modules();const auto found=std::find_if(scopes.begin(),scopes.end(),[&](const auto& scope){return scope.name==module;});
         if(found!=scopes.end()) {
-            neomdl::GameResourceSession scoped;std::string error;
-            if(!scoped.openModule(*resourceSession_,*found,error))throw std::runtime_error(error);
-            native=scoped.resolver();
+            auto scoped=loadGameResources(this,[base=resourceSession_,scope=*found](const auto& job) {
+                auto session=std::make_shared<neomdl::GameResourceSession>();std::string error;
+                if(!session->openModule(*base,scope,error,job))throw std::runtime_error(error);
+                return session;
+            });
+            native=scoped->resolver();
         }
     }
     neoshared::ResourceResolver resolver=[native=std::move(native)](const std::string& name,std::uint16_t type,const neoshared::bif::JobControl& job) {
         neomdl::ResourceLoadScope work(job);return native(name,type);
     };
     resourceResolvers_.emplace(module,resolver);return resolver;
+}
+std::shared_ptr<neomdl::GameResourceSession> WorkspaceFrame::captureInstallation(const neoshared::game::GameInstall& installation) {
+    for(const auto& session:installationSessions_)
+        if(neoshared::sameResourcePath(session->installation()->installPath,installation.installPath))return session;
+    auto session=loadGameResources(this,[installation,mod=modFolder_](const auto& job) {
+        auto result=std::make_shared<neomdl::GameResourceSession>();std::string error;
+        if(!result->open(installation,error,job,mod))throw std::runtime_error(error);
+        return result;
+    });
+    installationSessions_.push_back(session);return session;
 }
 std::shared_ptr<neomdl::GameResourceSession> WorkspaceFrame::captureGameResources(const std::string& module,const std::filesystem::path& source) {
     std::optional<neoshared::game::GameInstall> installation;
@@ -185,16 +216,17 @@ std::shared_ptr<neomdl::GameResourceSession> WorkspaceFrame::captureGameResource
         else {
             for(const auto& saved:neogames::resolver().settings().readSaved(*neogames::findGame(installation->id)))
                 if(neoshared::sameResourcePath(saved.installPath,installation->installPath)) {installation=saved;break;}
-            base=std::make_shared<neomdl::GameResourceSession>();std::string error;
-            if(!base->open(*installation,error,{},modFolder_))throw std::runtime_error(error);
+            base=captureInstallation(*installation);
         }
     } else {captureResources();base=resourceSession_;}
     if(!base||module.empty())return base;
     const auto scopes=base->modules();const auto found=std::find_if(scopes.begin(),scopes.end(),[&](const auto& scope){return scope.name==module;});
     if(found==scopes.end())return base; // A working archive may define a new module.
-    auto scoped=std::make_shared<neomdl::GameResourceSession>();std::string error;
-    if(!scoped->openModule(*base,*found,error))throw std::runtime_error(error);
-    return scoped;
+    return loadGameResources(this,[base,scope=*found](const auto& job) {
+        auto scoped=std::make_shared<neomdl::GameResourceSession>();std::string error;
+        if(!scoped->openModule(*base,scope,error,job))throw std::runtime_error(error);
+        return scoped;
+    });
 }
 neoshared::ResourceResolverFactory WorkspaceFrame::captureSourceResources(const neoshared::ResourceDocument& source,const std::shared_ptr<ArchiveContext>& archive) {
     const auto module=source.module.empty()?neoshared::bif::ModFolder::moduleName(source.sourcePath):source.module;

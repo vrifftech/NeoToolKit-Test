@@ -1,4 +1,5 @@
 #include "CreatureLists.hpp"
+#include "CreatureTooltips.hpp"
 #include <wx/button.h>
 #include <wx/choice.h>
 #include <wx/sizer.h>
@@ -21,12 +22,29 @@ CreatureLists::CreatureLists(wxWindow* parent,ObjectEditor::Mutate mutate):wxPan
     kind_=new wxChoice(this,wxID_ANY);
     for(const auto* title:{"Skills","Classes","Feats","Force powers","Special abilities","Equipment","Inventory"})kind_->Append(title);
     kind_->SetSelection(0);toolbar->Add(kind_,0,wxALL,4);
+    kind_->SetToolTip("Choose which creature list to edit: skills, classes, feats, Force powers, special abilities, equipment or inventory.");
     class_=new wxChoice(this,wxID_ANY);toolbar->Add(class_,1,wxALL,4);class_->Hide();box->Add(toolbar,0,wxEXPAND);
+    class_->SetToolTip("Choose the class whose known Force powers you are editing. Each class stores its own power list.");
     grid_=new wxGrid(this,wxID_ANY);grid_->CreateGrid(0,0);grid_->SetRowLabelSize(FromDIP(115));grid_->SetColLabelSize(FromDIP(30));
     box->Add(grid_,1,wxEXPAND|wxALL,4);
     auto* buttons=new wxBoxSizer(wxHORIZONTAL);add_=new wxButton(this,wxID_ANY,"Add");remove_=new wxButton(this,wxID_ANY,"Remove");
+    add_->SetToolTip("Add an entry to the selected list. Complete its fields to choose the intended class, ability or item.");
     buttons->Add(add_,0,wxALL,4);buttons->Add(remove_,0,wxALL,4);box->Add(buttons);
     status_=new wxStaticText(this,wxID_ANY,"");status_->Wrap(FromDIP(420));box->Add(status_,0,wxEXPAND|wxALL,4);SetSizer(box);
+    const auto tooltips=[this](wxWindow* window,bool rows,bool columns) {
+        window->Bind(wxEVT_MOTION,[this,window,rows,columns](wxMouseEvent& event) {
+            int x,y;grid_->CalcUnscrolledPosition(event.GetX(),event.GetY(),&x,&y);
+            const int row=rows?grid_->YToRow(y):wxNOT_FOUND,col=columns?grid_->XToCol(x):wxNOT_FOUND;
+            wxString text;
+            if(kind_->GetSelection()==0&&row>=0&&row<8)text=wxui::toWx(creatureSkillTooltip(row));
+            else if(col>=0&&col<int(columns_.size()))text=wxui::toWx(creatureColumnTooltip(kind_->GetSelection(),col));
+            if(window->GetToolTipText()!=text)window->SetToolTip(text);
+            event.Skip();
+        });
+    };
+    tooltips(grid_->GetGridWindow(),true,true);
+    tooltips(grid_->GetGridRowLabelWindow(),true,false);
+    tooltips(grid_->GetGridColLabelWindow(),false,true);
     kind_->Bind(wxEVT_CHOICE,[this](wxCommandEvent&){
         const auto selected=kind_->GetSelection();kind_->SetSelection(kindSelection_);
         if(!applyPending())return;
@@ -96,6 +114,7 @@ void CreatureLists::selectList() {
 
 void CreatureLists::refresh(const neogff::GffStruct& root) {
     root_=&root;if(changing_)return;
+    wxGridUpdateLocker lock(grid_);
     const auto cursor=grid_->GetGridCursorRow();
     if(kind_->GetSelection()==3) {
         const auto selected=class_->GetSelection();class_->Clear();
@@ -115,15 +134,15 @@ void CreatureLists::refresh(const neogff::GffStruct& root) {
         if(!column.table.empty())try {
             const auto& table=tables_.table(column.table);
             for(std::size_t i=0;i<table.rowCount()&&i<=std::size_t(column.maximum);++i) {
-                std::string label;neomdl::engine2da::getString(table,int(i),"label",label);choices.Add(wxui::toWx(std::to_string(i)+" — "+label));
+                std::string label;neomdl::engine2da::getString(table,int(i),"label",label);choices.Add(wxui::toWx(std::to_string(i)+": "+label));
             }
         }catch(const std::exception& e){status_->SetLabel(wxui::toWx(column.table+".2da: "+e.what()));}
-        if(column.field.empty())for(const auto& [id,title]:slots)if(id<262144||game_==neomdl::model::GameVersion::Kotor2)choices.Add(wxui::toWx(std::to_string(id)+" — "+title));
+        if(column.field.empty())for(const auto& [id,title]:slots)if(id<262144||game_==neomdl::model::GameVersion::Kotor2)choices.Add(wxui::toWx(std::to_string(id)+": "+title));
         for(int row=0;row<count;++row) {
             const auto* item=entries&&std::size_t(row)<entries->count()?entries->GetStruct(row):nullptr;
             const auto* field=item&&!column.field.empty()?item->GetFieldByLabel(column.field):nullptr;
             std::string value=column.field.empty()?std::to_string(item->typeid_):field?field->GetString():column.initial;
-            for(const auto& choice:choices)if(wxui::toStd(choice).substr(0,wxui::toStd(choice).find(" — "))==value) {value=wxui::toStd(choice);break;}
+            for(const auto& choice:choices)if(wxui::toStd(choice).substr(0,wxui::toStd(choice).find(": "))==value) {value=wxui::toStd(choice);break;}
             if(column.field=="SpellFlags") {
                 grid_->SetCellValue(row,int(col),value=="1"?"1":"");
                 grid_->SetCellRenderer(row,int(col),new wxGridCellBoolRenderer);
@@ -136,7 +155,7 @@ void CreatureLists::refresh(const neogff::GffStruct& root) {
         }
     }
     add_->Enable(bool(mutate_)&&(kind_->GetSelection()!=3||class_->GetSelection()!=wxNOT_FOUND)&&(kind_->GetSelection()!=1||count<3));remove_->Enable(bool(mutate_)&&count>(kind_->GetSelection()==1?1:0));
-    remove_->SetToolTip(kind_->GetSelection()==1?"The game requires at least one class in ClassList.":"Remove the selected entry.");
+    remove_->SetToolTip(kind_->GetSelection()==1?"Remove the selected class and its stored power list. At least one class must remain.":"Remove the selected list entry.");
     if(cursor>=0&&count)grid_->SetGridCursor(std::min(cursor,count-1),0);
     status_->Wrap(FromDIP(420));Layout();
 }
@@ -145,7 +164,7 @@ std::string CreatureLists::validate(int row,int column,const wxString& text) con
     const auto& spec=columns_.at(column);auto value=wxui::toStd(text);
     if(spec.field=="SpellFlags"&&value.empty())value="0";
     if(spec.type=="ResRef") {if(value.size()>16)throw std::invalid_argument("An item resref must be at most 16 bytes.");return value;}
-    value=value.substr(0,value.find(" — "));wxLongLong_t number{};
+    value=value.substr(0,value.find(": "));wxLongLong_t number{};
     if(!wxui::toWx(value).ToLongLong(&number)||number<spec.minimum||number>spec.maximum)throw std::invalid_argument(spec.title+" must be a whole number from "+std::to_string(spec.minimum)+" to "+std::to_string(spec.maximum)+".");
     if(spec.field.empty()) {
         const auto found=std::find_if(slots.begin(),slots.end(),[&](const auto& slot){return slot.first==number;});
