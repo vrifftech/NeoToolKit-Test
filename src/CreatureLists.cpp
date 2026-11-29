@@ -80,7 +80,7 @@ void CreatureLists::selectList() {
     case 1:columns_={{"Class","Class","INT","0","classes",0,255},{"ClassLevel","Level","SHORT","1",{},1,32767}};break;
     case 2:columns_={{"Feat","Feat","WORD","0","feat",0,65535}};break;
     case 3:columns_={{"Spell","Power","WORD","0","spells",0,65535}};break;
-    case 4:columns_={{"Spell","Spell","WORD","0","spells",0,65535},{"SpellFlags","Flags","BYTE","0",{},0,255},{"SpellCasterLevel","Caster level","BYTE","0",{},0,255}};break;
+    case 4:columns_={{"Spell","Spell","WORD","0","spells",0,65535},{"SpellFlags","Ready","BYTE","0",{},0,1},{"SpellCasterLevel","Caster level","BYTE","0",{},0,255}};break;
     case 5:columns_={{"","Slot","DWORD","1",{},1,524288},{"EquippedRes","Item resref","ResRef","",{},0,0},{"Dropable","Droppable","BYTE","0",{},0,1}};break;
     case 6:columns_={{"InventoryRes","Item resref","ResRef","",{},0,0},{"Dropable","Droppable","BYTE","0",{},0,1}};break;
     }
@@ -124,8 +124,14 @@ void CreatureLists::refresh(const neogff::GffStruct& root) {
             const auto* field=item&&!column.field.empty()?item->GetFieldByLabel(column.field):nullptr;
             std::string value=column.field.empty()?std::to_string(item->typeid_):field?field->GetString():column.initial;
             for(const auto& choice:choices)if(wxui::toStd(choice).substr(0,wxui::toStd(choice).find(" — "))==value) {value=wxui::toStd(choice);break;}
-            grid_->SetCellValue(row,int(col),wxui::toWx(value));
-            grid_->SetCellEditor(row,int(col),choices.empty()?static_cast<wxGridCellEditor*>(new wxGridCellTextEditor):new wxGridCellChoiceEditor(choices,true));
+            if(column.field=="SpellFlags") {
+                grid_->SetCellValue(row,int(col),value=="1"?"1":"");
+                grid_->SetCellRenderer(row,int(col),new wxGridCellBoolRenderer);
+                grid_->SetCellEditor(row,int(col),new wxGridCellBoolEditor);
+            } else {
+                grid_->SetCellValue(row,int(col),wxui::toWx(value));
+                grid_->SetCellEditor(row,int(col),choices.empty()?static_cast<wxGridCellEditor*>(new wxGridCellTextEditor):new wxGridCellChoiceEditor(choices,true));
+            }
             grid_->SetRowLabelValue(row,kind_->GetSelection()==0?wxString(skills[row]):wxString::Format("%d",row));
         }
     }
@@ -137,6 +143,7 @@ void CreatureLists::refresh(const neogff::GffStruct& root) {
 
 std::string CreatureLists::validate(int row,int column,const wxString& text) const {
     const auto& spec=columns_.at(column);auto value=wxui::toStd(text);
+    if(spec.field=="SpellFlags"&&value.empty())value="0";
     if(spec.type=="ResRef") {if(value.size()>16)throw std::invalid_argument("An item resref must be at most 16 bytes.");return value;}
     value=value.substr(0,value.find(" — "));wxLongLong_t number{};
     if(!wxui::toWx(value).ToLongLong(&number)||number<spec.minimum||number>spec.maximum)throw std::invalid_argument(spec.title+" must be a whole number from "+std::to_string(spec.minimum)+" to "+std::to_string(spec.maximum)+".");
@@ -172,6 +179,7 @@ void CreatureLists::add() {
                 item->typeid_=slot->first;
             } else {
                 auto value=column.initial;
+                if(column.field=="SpellFlags")value="1";
                 if(column.field=="Class") {unsigned id=0;while(std::any_of(entries.allStructs().begin(),entries.allStructs().end(),[&](const auto& entry){const auto* field=entry->GetFieldByLabel("Class");return field&&std::stoul(field->GetString())==id;}))++id;value=std::to_string(id);}
                 item->AddField(neogff::createField(column.field,column.type,value));
             }

@@ -34,7 +34,7 @@ ObjectEditor::ObjectEditor(wxWindow* parent,std::uint16_t type,Edit edit,Mutate 
     auto* box=new wxBoxSizer(wxVERTICAL);auto* split=new wxSplitterWindow(this,wxID_ANY,wxDefaultPosition,wxDefaultSize,wxSP_LIVE_UPDATE);
     auto* tabs=new wxChoicebook(split,wxID_ANY);wxScrolledWindow* pages[6];wxFlexGridSizer* layouts[6];
     const char* placeableNames[]={"General","Locks / traps","Durability","Scripts"};
-    const char* creatureNames[]={"General","Appearance","Stats","Behavior","Scripts","State / placement"};
+    const char* creatureNames[]={"General","Appearance","Stats","Behavior","Scripts","Advanced"};
     const int pageCount=type_==2027?6:4;
     for(int i=0;i<pageCount;++i) {
         pages[i]=new wxScrolledWindow(tabs);pages[i]->SetScrollRate(0,FromDIP(12));
@@ -71,70 +71,65 @@ ObjectEditor::ObjectEditor(wxWindow* parent,std::uint16_t type,Edit edit,Mutate 
         });
         rows_.push_back({std::string(name).substr(0,16),type,label,kind,control,initial,k2,{}});layout->Add(control,0,wxALL|((kind==Kind::Number||kind==Kind::LocalizedRef||kind==Kind::Flag)?int(wxALIGN_LEFT):int(wxEXPAND)),6);
     };
-    const auto loc=[&](const char* field,const char* label) {
-        add(0,field,"CExoLocString",(std::string(label)+" (English)").c_str(),Kind::LocalizedText);
+    const auto loc=[&](const char* field,const char* label,int page=0) {
+        add(page,field,"CExoLocString",(std::string(label)+" (English)").c_str(),Kind::LocalizedText);
         rows_.back().control->SetToolTip("Embedded English text. A valid TLK reference takes precedence in game. Other languages are available in View GFF.");
-        add(0,field,"CExoLocString",(std::string(label)+" TLK reference (-1 = embedded text)").c_str(),Kind::LocalizedRef,-1,4294967294.0,-1);
+        add(page,field,"CExoLocString",(std::string(label)+" TLK reference (-1 = embedded text)").c_str(),Kind::LocalizedRef,-1,4294967294.0,-1);
     };
     add(0,"Tag","CExoString","Tag");
     if(type_==2027) {
-        loc("FirstName","First name");loc("LastName","Last name");loc("Description","Description");
-        add(0,"Conversation","ResRef","Conversation");add(0,"Age","INT","Age",Kind::Number,-2147483648.0,2147483647.0);
+        loc("FirstName","First name");loc("LastName","Last name");loc("Description","Description",5);
+        add(0,"Conversation","ResRef","Conversation");
         add(0,"Gender","BYTE","Gender",Kind::Choice);
         for(const auto* label:{"Male","Female","Both","Other","None"}) {auto& row=rows_.back();static_cast<wxChoice*>(row.control)->Append(label);row.values.push_back(unsigned(row.values.size()));}
         add(0,"Race","BYTE","Race — racialtypes.2da",Kind::Choice,0,255,6);
         add(0,"GoodEvil","BYTE","Alignment (0 dark / 100 light)",Kind::Number,0,100,0);
         add(1,"Appearance_Type","WORD","Appearance — appearance.2da",Kind::Choice);
-        add(1,"Phenotype","INT","Phenotype",Kind::Number,-2147483648.0,2147483647.0);
-        add(1,"Appearance_Head","BYTE","Head variation",Kind::Number,1,255,1);
-        add(1,"DuplicatingHead","BYTE","Head override — heads.2da",Kind::Choice,0,255,255);
-        add(1,"UseBackupHead","BYTE","Use backup head",Kind::Flag);
-        for(const auto& item:std::vector<std::pair<const char*,const char*>>{{"IsPC","Player character"},{"Interruptable","Interruptible dialogue"},{"Plot","Plot / invulnerable"},{"Min1HP","Cannot fall below 1 HP"},{"PartyInteract","Party interaction"},{"NotReorienting","Do not turn when clicked"},{"Disarmable","Disarmable"},{"Commandable","Accept commands"},{"StealthMode","Stealth mode"}})
-            add(3,item.first,"BYTE",item.second,Kind::Flag,0,1,std::string(item.first)=="IsPC"||std::string(item.first)=="Interruptable"||std::string(item.first)=="Disarmable"||std::string(item.first)=="Commandable"||std::string(item.first)=="IsDestroyable"||std::string(item.first)=="IsRaiseable"||std::string(item.first)=="DeadSelectable"?1:0);
-        for(const auto& item:std::vector<std::pair<const char*,const char*>>{{"Hologram","Hologram (K2)"},{"IgnoreCrePath","Ignore creature paths (K2)"},{"WillNotRender","Do not render (K2)"},{"Confused","Confused (K2)"}})add(3,item.first,"BYTE",item.second,Kind::Flag,0,1,0,true);
-        add(1,"BaseCNPCAlignment","CHAR","Base companion alignment (-1 = current; K2)",Kind::Number,-1,100,-1,true);
+        add(5,"Phenotype","INT","Legacy body variation",Kind::Number,-2147483648.0,2147483647.0);
+        add(5,"Appearance_Head","BYTE","Legacy head number",Kind::Number,1,255,1);
+        add(5,"DuplicatingHead","BYTE","Head override — heads.2da",Kind::Choice,0,255,255);
+        add(5,"UseBackupHead","BYTE","Use backup head",Kind::Flag);
+        rows_.back().control->SetToolTip("Uses the appearance's backup head when no explicit head override is selected.");
+        for(const auto& item:std::vector<std::pair<const char*,const char*>>{{"Plot","Plot / invulnerable"},{"Min1HP","Cannot fall below 1 HP"},{"PartyInteract","Party interaction"},{"NotReorienting","Do not turn toward dialogue speaker"},{"StealthMode","Start in stealth"}})
+            add(3,item.first,"BYTE",item.second,Kind::Flag);
+        for(const auto& item:std::vector<std::pair<const char*,const char*>>{{"IsPC","Use player-character rules"},{"Interruptable","Interruptible"},{"Disarmable","Disarmable"},{"Commandable","Accept commands"}})
+            add(5,item.first,"BYTE",item.second,Kind::Flag,0,1,1);
+        add(1,"Hologram","BYTE","Hologram (K2)",Kind::Flag,0,1,0,true);
+        for(const auto& item:std::vector<std::pair<const char*,const char*>>{{"IgnoreCrePath","Ignore creature paths (K2)"},{"WillNotRender","Do not render (K2)"}})add(5,item.first,"BYTE",item.second,Kind::Flag,0,1,0,true);
+        add(5,"BaseCNPCAlignment","CHAR","Base companion alignment (-1 = current; K2)",Kind::Number,-1,100,-1,true);
         for(const auto& item:std::vector<std::pair<const char*,const char*>>{{"Str","Strength"},{"Dex","Dexterity"},{"Con","Constitution"},{"Int","Intelligence"},{"Wis","Wisdom"},{"Cha","Charisma"}})add(2,item.first,"BYTE",item.second,Kind::Number,0,255,0);
         add(2,"NaturalAC","BYTE","Natural armor class",Kind::Number);
-        for(const auto& item:std::vector<std::pair<const char*,const char*>>{{"HitPoints","Base hit points"},{"CurrentHitPoints","Current base hit points"},{"ForcePoints","Base Force points"},{"CurrentForce","Current base Force points"}})add(2,item.first,"SHORT",item.second,Kind::Number,-32768,32767,std::string(item.first).find("HitPoints")!=std::string::npos?1:0);
+        for(const auto& item:std::vector<std::pair<const char*,const char*>>{{"HitPoints","Base hit points"},{"CurrentHitPoints","Starting base hit points"},{"ForcePoints","Base Force points"},{"CurrentForce","Starting base Force points"}}) {
+            add(2,item.first,"SHORT",item.second,Kind::Number,-32768,32767,std::string(item.first).find("HitPoints")!=std::string::npos?1:0);
+            rows_.back().control->SetToolTip("Base value before ability modifiers and other bonuses. K2 autobalancing can rescale and refill hit points on spawn.");
+        }
         for(const auto& item:std::vector<std::pair<const char*,const char*>>{{"fortbonus","Fortitude bonus"},{"refbonus","Reflex bonus"},{"willbonus","Will bonus"}})add(2,item.first,"SHORT",item.second,Kind::Number,-32768,32767);
         add(2,"MovementRate","BYTE","Movement rate — creaturespeed.2da",Kind::Choice);
-        for(const auto* script:{"ScriptHeartbeat","ScriptOnNotice","ScriptSpellAt","ScriptAttacked","ScriptDamaged","ScriptDisturbed","ScriptEndRound","ScriptDialogue","ScriptSpawn","ScriptRested","ScriptDeath","ScriptUserDefine","ScriptOnBlocked","ScriptEndDialogue"})add(4,script,"ResRef",script);
-        add(0,"Subrace","CExoString","Subrace");add(0,"SubraceIndex","BYTE","Subrace index",Kind::Number);
-        add(0,"Deity","CExoString","Deity");add(0,"StartingPackage","BYTE","Starting package",Kind::Number);
-        add(0,"FactionID","WORD","Faction ID",Kind::Number,0,65535,65535);
+        for(const auto& script:std::vector<std::pair<const char*,const char*>>{
+            {"ScriptHeartbeat","On heartbeat"},{"ScriptOnNotice","On perception"},{"ScriptSpellAt","On spell cast at creature"},
+            {"ScriptAttacked","On attacked"},{"ScriptDamaged","On damaged"},{"ScriptDisturbed","On inventory disturbed"},
+            {"ScriptEndRound","On combat round ended"},{"ScriptDialogue","On dialogue"},{"ScriptSpawn","On spawn"},
+            {"ScriptRested","On rested"},{"ScriptDeath","On death"},{"ScriptUserDefine","On user-defined event"},
+            {"ScriptOnBlocked","On movement blocked"},{"ScriptEndDialogue","On dialogue ended"}})add(4,script.first,"ResRef",script.second);
+        add(0,"FactionID","WORD","Faction",Kind::Choice,0,65535,65535);
         add(0,"Gold","DWORD","Credits",Kind::Number,0,4294967295.0);
-        add(0,"ItemComponent","DWORD","Components (K2)",Kind::Number,0,4294967295.0,0,true);
-        add(0,"Chemicals","DWORD","Chemicals (K2)",Kind::Number,0,4294967295.0,0,true);
+        add(5,"ItemComponent","DWORD","Components (K2)",Kind::Number,0,4294967295.0,0,true);
+        add(5,"Chemicals","DWORD","Chemicals (K2)",Kind::Number,0,4294967295.0,0,true);
         add(1,"PortraitId","WORD","Portrait ID",Kind::Number,0,65535,65535);
         add(1,"Portrait","ResRef","Custom portrait");
+        rows_.back().control->SetToolTip("Used when Portrait ID is 65534 or 65535.");
         add(1,"SoundSetFile","WORD","Soundset ID",Kind::Number,0,65535,65535);
-        for(const auto& item:std::vector<std::pair<const char*,const char*>>{{"Color_Skin","Skin color index"},{"Color_Hair","Hair color index"},{"Color_Tattoo1","Tattoo 1 color index"},{"Color_Tattoo2","Tattoo 2 color index"}})add(1,item.first,"BYTE",item.second,Kind::Number);
-        add(1,"PM_IsDisguised","BYTE","Disguised",Kind::Flag);
-        add(1,"PM_Appearance","WORD","Original appearance before disguise",Kind::Choice);
-        add(2,"Experience","DWORD","Experience",Kind::Number,0,4294967295.0);
-        add(2,"JoiningXP","INT","Joining experience",Kind::Number,-2147483648.0,2147483647.0);
-        add(2,"SkillPoints","WORD","Unspent skill points",Kind::Number,0,65535);
+        add(5,"Experience","DWORD","Accumulated experience",Kind::Number,0,4294967295.0);
+        rows_.back().control->SetToolTip("The creature's own experience, not the reward for defeating it.");
+        add(5,"SkillPoints","WORD","Unspent skill points",Kind::Number,0,65535);
         add(2,"ChallengeRating","FLOAT","Challenge rating",Kind::Number,-3.402823466e38,3.402823466e38);
-        add(2,"BonusForcePoints","INT","Bonus Force points (K2)",Kind::Number,-2147483648.0,2147483647.0,0,true);
-        add(2,"MultiplierSet","BYTE","Autobalance set (K2)",Kind::Number,0,255,0,true);
-        add(2,"PCLevelAtSpawn","BYTE","Player level at spawn (K2)",Kind::Number,0,255,0,true);
-        add(2,"FuryDamageBonus","CHAR","Fury damage bonus (K2)",Kind::Number,-128,127,-1,true);
-        add(2,"CurrentForm","DWORD","Current form (K2)",Kind::Number,0,4294967295.0,0,true);
-        add(3,"AIState","INT","AI state",Kind::Number,-2147483648.0,2147483647.0);
-        add(3,"BodyBag","BYTE","Body bag",Kind::Number);
-        add(3,"PerceptionRange","BYTE","Perception range",Kind::Number,0,255,11);
-        add(3,"BlindSpot","FLOAT","Blind spot angle (K2)",Kind::Number,-3.402823466e38,3.402823466e38,120,true);
-        add(3,"PlayerCreated","INT","Player created (K2)",Kind::Flag,0,1,0,true);
-        add(3,"AssignedPup","INT","Assigned puppet (K2)",Kind::Number,-2147483648.0,2147483647.0,-1,true);
-        add(5,"WalkRate","INT","Legacy movement rate",Kind::Number,-2147483648.0,2147483647.0);
-        for(const auto* name:{"XPosition","YPosition","ZPosition","XOrientation","YOrientation","ZOrientation"})add(5,name,"FLOAT",name,Kind::Number,-3.402823466e38,3.402823466e38);
-        add(5,"AreaId","DWORD","Saved area ID",Kind::Number,0,4294967295.0,0);
-        add(5,"CreatureSize","INT","Saved creature size",Kind::Number,-2147483648.0,2147483647.0,3);
-        for(const auto* name:{"DetectMode","Listening","CreatnScrptFird"})add(5,name,"BYTE",name,Kind::Flag);
-        for(const auto* name:{"IsDestroyable","IsRaiseable","DeadSelectable"})add(5,name,"BYTE",name,Kind::Flag,0,1,1);
-        add(5,"AmbientAnimState","BYTE","Saved ambient animation",Kind::Number);
-        add(5,"Animation","INT","Saved animation",Kind::Number,-2147483648.0,2147483647.0,10000);
-        add(5,"ForceAlwaysUpdate","BYTE","Always update (K2 saved state)",Kind::Flag,0,1,0,true);
+        add(5,"BonusForcePoints","INT","Bonus Force points (K2)",Kind::Number,-2147483648.0,2147483647.0,0,true);
+        add(2,"MultiplierSet","BYTE","Autobalance set (K2)",Kind::Number,0,255,3,true);
+        rows_.back().control->SetToolTip("Row in autobalance.2da. Zero disables scaling; an omitted field uses row 3.");
+        add(5,"CurrentForm","DWORD","Selected form (K2)",Kind::Number,0,4294967295.0,0,true);
+        add(5,"BodyBag","BYTE","Loot-remains appearance",Kind::Choice);
+        add(3,"PerceptionRange","BYTE","Perception range",Kind::Choice,0,255,11);
+        add(5,"BlindSpot","FLOAT","Blind spot angle (K2)",Kind::Number,-3.402823466e38,3.402823466e38,120,true);
         lists_=new CreatureLists(tabs,std::move(mutate));tabs->AddPage(lists_,"Abilities / equipment");
     } else {
     loc("LocName","Name");loc("Description","Description");
@@ -184,20 +179,25 @@ void ObjectEditor::loadChoices() {
         std::string file;unsigned maximum=256;
         if(row.field=="Appearance") {file="placeables";maximum=game_==neomdl::model::GameVersion::Kotor1?256u:2147483648u;}
         else if(row.field=="TrapType") {file="traps";maximum=255;}
-        else if(row.field=="Appearance_Type"||row.field=="PM_Appearance") {file="appearance";maximum=65536;}
+        else if(row.field=="Appearance_Type") {file="appearance";maximum=65536;}
         else if(row.field=="Race")file="racialtypes";
         else if(row.field=="DuplicatingHead") {file="heads";maximum=255;}
         else if(row.field=="MovementRate")file="creaturespeed";
+        else if(row.field=="FactionID") {file="repute";maximum=65536;}
+        else if(row.field=="BodyBag")file="bodybag";
+        else if(row.field=="PerceptionRange")file="ranges";
         else continue;
         auto* choice=static_cast<wxChoice*>(row.control);choice->Clear();row.values.clear();
         if(row.field=="TrapType") {choice->Append(wxui::toWx("255 — No trap"));row.values.push_back(255);}
         if(row.field=="DuplicatingHead") {choice->Append(wxui::toWx("255 — Use appearance head"));row.values.push_back(255);}
         if(row.field=="MovementRate") {choice->Append(wxui::toWx("7 — From appearance"));row.values.push_back(7);}
+        if(row.field=="PerceptionRange") {choice->Append(wxui::toWx("11 — From appearance"));row.values.push_back(11);}
         try {
         const auto& table=tables_.table(file);
         if(row.field=="Race")maximum=static_cast<std::uint8_t>(table.rowCount());
         for(std::size_t i=0;i<table.rowCount()&&i<maximum;++i) {
             if(row.field=="MovementRate"&&i==7)continue;
+            if(row.field=="PerceptionRange"&&(i==11||i==12))continue;
             std::string label;neomdl::engine2da::getString(table,int(i),row.field=="MovementRate"?"2daname":"label",label);
             if(row.field=="Appearance") {std::string model;neomdl::engine2da::getString(table,int(i),"modelname",model);label+=" — "+model;}
             if(row.field=="DuplicatingHead")neomdl::engine2da::getString(table,int(i),"head",label);
@@ -221,6 +221,7 @@ void ObjectEditor::refresh(const neogff::GffStruct& root) {
         if(row.edited||(text&&text->IsModified()))continue;
         if(row.label=="Plot / invulnerable")row.field=field<neogff::GffByteField>(root,"Invulnerable")?"Invulnerable":"Plot";
         const auto* value=root.GetFieldByLabel(row.field);row.control->Enable(!row.k2||k2);
+        if(type_==2027&&row.field=="Portrait")row.control->Enable(number<neogff::GffWordField>(root,"PortraitId",65535)>=65534);
         if(row.kind==Kind::Flag) {
             bool checked=value?std::stoul(value->GetString())!=0:row.initial!=0;
             if(row.field=="Static"&&!value)checked=number<neogff::GffByteField>(root,"Useable")!=1;
@@ -252,6 +253,10 @@ void ObjectEditor::refresh(const neogff::GffStruct& root) {
             row.control->SetToolTip(wxui::toWx("Stored value: "+std::to_string(current)));
             if(found==row.values.end()) {auto* choice=static_cast<wxChoice*>(row.control);choice->Append(wxui::toWx(std::to_string(current)+" — stored ID"));row.values.push_back(current);choice->SetSelection(int(row.values.size()-1));}
             if(row.field=="AnimationState")row.control->Enable(!number<neogff::GffByteField>(root,"Open")&&!field<neogff::GffIntField>(root,"Animation"));
+            if(row.field=="PerceptionRange") {
+                row.control->Enable(!number<neogff::GffByteField>(root,"IsPC",1));
+                row.control->SetToolTip("NPC sight/hearing profile from ranges.2da. Player-character rules use the reserved PC profile instead.");
+            }
         } else if(row.kind==Kind::LocalizedRef) {
             const auto* loc=field<neogff::GffLocalizedStringField>(root,row.field);
             static_cast<wxSpinCtrlDouble*>(row.control)->SetValue(loc&&loc->strref!=0xffffffffu?double(loc->strref):-1);
