@@ -45,7 +45,7 @@ public:
     std::vector<std::filesystem::path> previewPaths() const {return itemPreview_->openPaths();}
 private:
     enum class Kind {Value,Flag,LocalizedText,LocalizedRef,StoreMode};
-    struct Row {std::string field,label;Kind kind;wxWindow* control;std::string fieldType,defaultValue;};
+    struct Row {std::string field,label;Kind kind;wxWindow* control;std::string fieldType,defaultValue;wxStaticText* caption;};
     void buildProperties(std::uint16_t type);
     bool commit(std::size_t index);
     void selectStock(int index);

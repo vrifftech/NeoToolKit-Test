@@ -67,7 +67,7 @@ void ItemPreview::update() {
         if(!errors.empty())errors+='\n';
         errors+="Model "+name+": "+e.what();
     }
-    status_->SetLabel(wxui::toWx("Model: "+name+(texture.empty()?"":" | Texture: "+texture)+" | Stack: "+std::to_string(data.stack)+" | Cost: "+std::to_string(data.cost)+(data.modelType==1&&!modelMode_->GetSelection()?" | Male preview body":"")+(errors.empty()?"":"\n"+errors)));status_->Wrap(FromDIP(480));Layout();
+    status_->SetLabel(wxui::toWx("Model: "+name+(texture.empty()?"":" | Texture: "+texture)+" | Quantity: "+std::to_string(data.stack)+" | Value: "+std::to_string(data.cost)+" credits"+(data.modelType==1&&!modelMode_->GetSelection()?" | Male preview body":"")+(errors.empty()?"":"\n"+errors)));status_->Wrap(FromDIP(480));Layout();
 }
 void ItemPreview::error(const std::string& message) {clearItem();status_->SetLabel(wxui::toWx(message));status_->Wrap(FromDIP(480));Layout();}
 void ItemPreview::clearItem() {canvas_->setDocument(nullptr);visual_.reset();modelKey_.clear();iconKey_.clear();title_->SetLabel("Item preview");details_->Clear();icon_->SetBitmap(wxNullBitmap);status_->SetLabel("Choose Game resources to preview this item.");}

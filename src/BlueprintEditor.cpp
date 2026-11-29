@@ -19,6 +19,17 @@
 namespace neotoolkit {
 namespace {
 const neogff::GffList* inventory(const neogff::GffStruct& root) {return static_cast<const neogff::GffList*>(root.GetFieldByLabel("ItemList"));}
+bool usesCharges(const neogff::GffStruct& root) {
+    const auto* properties=dynamic_cast<const neogff::GffList*>(root.GetFieldByLabel("PropertiesList"));
+    if(!properties)return false;
+    for(const auto& property:properties->allStructs()) {
+        const auto* type=dynamic_cast<const neogff::GffWordField*>(property->GetFieldByLabel("PropertyName"));
+        const auto* cost=dynamic_cast<const neogff::GffWordField*>(property->GetFieldByLabel("CostValue"));
+        // Activate Item, consuming one through five charges per use.
+        if(type&&cost&&type->value==10&&cost->value>=2&&cost->value<=6)return true;
+    }
+    return false;
+}
 }
 
 BlueprintPanel::BlueprintPanel(wxWindow* parent,Actions actions)
@@ -80,9 +91,9 @@ void BlueprintPanel::buildProperties(std::uint16_t type) {
         grid=new wxFlexGridSizer(2,FromDIP(6),FromDIP(8));grid->AddGrowableCol(1);box->Add(grid,0,wxEXPAND|wxALL,6);
     }
     const auto add=[&](std::string field,std::string label,Kind kind=Kind::Value,std::string fieldType={},std::string defaultValue={}) {
-        const auto index=rows_.size();field=field.substr(0,16);wxWindow* control;
+        const auto index=rows_.size();field=field.substr(0,16);wxWindow* control;wxStaticText* caption=nullptr;
         if(kind==Kind::Flag) {auto* check=new wxCheckBox(properties_,wxID_ANY,wxui::toWx(label));control=check;box->Add(check,0,wxEXPAND|wxALL,5);check->Bind(wxEVT_CHECKBOX,[this,index](wxCommandEvent&){commit(index);});}
-        else {auto* caption=new wxStaticText(properties_,wxID_ANY,wxui::toWx(label));
+        else {caption=new wxStaticText(properties_,wxID_ANY,wxui::toWx(label));
             auto* pair=prices?new wxBoxSizer(wxHORIZONTAL):nullptr;
             if(pair) {pair->Add(caption,0,wxALIGN_CENTER_VERTICAL|wxRIGHT,FromDIP(4));prices->Add(pair,0,wxRIGHT,FromDIP(10));}
             else if(grid)grid->Add(caption,0,wxALIGN_CENTER_VERTICAL);else box->Add(caption,0,wxLEFT|wxRIGHT|wxTOP,5);
@@ -95,7 +106,7 @@ void BlueprintPanel::buildProperties(std::uint16_t type) {
                 grid->Add(control,0,kind==Kind::LocalizedText?wxEXPAND:0);
             } else box->Add(control,0,wxEXPAND|wxALL,5);
         }
-        rows_.push_back({std::move(field),std::move(label),kind,control,std::move(fieldType),std::move(defaultValue)});
+        rows_.push_back({std::move(field),std::move(label),kind,control,std::move(fieldType),std::move(defaultValue),caption});
         if(rows_.back().field=="MarkUp"||rows_.back().field=="MarkDown")control->SetToolTip("Percentage of item cost: 100 means the item cost before trading modifiers.");
         if(kind==Kind::LocalizedRef)control->SetToolTip("dialog.tlk string reference; -1 means no reference.");
         if(rows_.back().field=="Plot"&&(type==2042))control->SetToolTip("Invulnerable takes precedence over Plot when both fields exist. Static objects are always treated as plot.");
@@ -122,23 +133,27 @@ void BlueprintPanel::buildProperties(std::uint16_t type) {
         grid=new wxFlexGridSizer(2,FromDIP(6),FromDIP(8));grid->AddGrowableCol(1);box->Add(grid,0,wxEXPAND|wxLEFT|wxRIGHT|wxBOTTOM,6);
     }
     if(type==2025) {
-        add("BaseItem","Base item row",Kind::Value,"INT","30");add("StackSize","Stack size",Kind::Value,"WORD","1");
-        add("AddCost","Additional cost",Kind::Value,"DWORD","0");
-        add("ModelVariation","Model variation",Kind::Value,"BYTE","1");add("ModelPart1","Legacy model variation",Kind::Value,"BYTE","1");
-        rows_.back().control->SetToolTip("Used only when ModelVariation is absent; the game treats zero as one.");
+        add("BaseItem","Base item row",Kind::Value,"INT","30");add("StackSize","Starting quantity",Kind::Value,"WORD","1");
+        add("AddCost","Value (credits)",Kind::Value,"DWORD","0");
+        rows_.back().control->SetToolTip("Item value before shop markup and markdown. Non-plot items are worth at least one credit; plot items are worth zero.");
+        add("ModelVariation","Model variation",Kind::Value,"BYTE","1");
         add("TextureVar","Texture variation",Kind::Value,"BYTE","1");
         rows_.back().control->SetToolTip("Used by body-variation items (ModelType 1 in baseitems.2da).");
-        add("Charges","Charges",Kind::Value,"BYTE","50");add("MaxCharges","Maximum charges",Kind::Value,"BYTE","50");
-        add("Upgrades","Upgrade bitmask",Kind::Value,"DWORD","0");
+        add("Charges","Starting charges",Kind::Value,"BYTE","50");
+        rows_.back().control->SetToolTip("Starting charge pool. The item's activation property determines how many charges each use consumes.");
+        add("MaxCharges","Maximum charges",Kind::Value,"BYTE","50");
+        add("Upgrades","Installed upgrades (bitmask)",Kind::Value,"DWORD","0");
+        rows_.back().control->SetToolTip("Each set bit enables properties requiring that upgrade row. Zero means none installed.");
         if(game_==neomdl::model::GameVersion::Kotor2) {
-            add("UpgradeLevel","Upgrade level",Kind::Value,"BYTE","0");
-            for(unsigned i=0;i<6;++i)add("UpgradeSlot"+std::to_string(i),"Upgrade slot "+std::to_string(i),Kind::Value,"INT","-1");
+            add("UpgradeLevel","Upgrade compatibility level",Kind::Value,"BYTE","0");
+            for(unsigned i=0;i<6;++i) {
+                add("UpgradeSlot"+std::to_string(i),"Installed upgrade slot "+std::to_string(i),Kind::Value,"INT","-1");
+                rows_.back().control->SetToolTip("Installed component row in upgrade.2da; -1 means empty. Slot assignments depend on the item type.");
+            }
         }
-        loc("Description","Description");loc("DescIdentified","Identified text");
-        add("Identified","Identified",Kind::Flag,"BYTE","1");add("Plot","Plot",Kind::Flag,"BYTE","0");
-        add("Stolen","Stolen",Kind::Flag,"BYTE","0");add("Dropable","Droppable",Kind::Flag,"BYTE","0");
-        add("Pickpocketable","Pickpocketable",Kind::Flag,"BYTE","0");add("NonEquippable","Cannot equip",Kind::Flag,"BYTE","0");
-        add("NewItem","New item",Kind::Flag,"BYTE","0");add("DELETING","Pending deletion",Kind::Flag,"BYTE","0");
+        loc("DescIdentified","Description");
+        add("Plot","Plot",Kind::Flag,"BYTE","0");add("Dropable","Droppable",Kind::Flag,"BYTE","0");
+        add("NonEquippable","Cannot equip",Kind::Flag,"BYTE","0");
     }
     if(type==2042)add("Conversation","Conversation");
     std::vector<std::string> scripts;
@@ -178,12 +193,13 @@ void BlueprintPanel::refresh(const neogff::GffStruct& root,neomdl::ResourceResol
         if(type_==2027&&itemsChanged)object_->open(root,resolver_,game_);else object_->refresh(root,resolver_);
         return;
     }
+    const bool charged=type_==2025&&usesCharges(root);
     for(auto& row:rows_) {
         if((type_==2042)&&(row.field=="Plot"||row.field=="Invulnerable"))
             row.field=dynamic_cast<const neogff::GffByteField*>(root.GetFieldByLabel("Invulnerable"))?"Invulnerable":"Plot";
         const auto* field=root.GetFieldByLabel(row.field);row.control->Enable(field!=nullptr||!row.fieldType.empty());
         if(type_==2025) {
-            if(row.field=="ModelPart1")row.control->Enable(!root.GetFieldByLabel("ModelVariation"));
+            if(row.field=="Charges"||row.field=="MaxCharges") {row.caption->Show(charged);row.control->Show(charged);}
             // These defaults depend on another field in LoadDataFromGff.
             if(!field&&row.field=="MaxCharges")field=root.GetFieldByLabel("Charges");
             if(!field&&row.field=="ModelVariation")field=root.GetFieldByLabel("ModelPart1");
@@ -207,7 +223,7 @@ void BlueprintPanel::refresh(const neogff::GffStruct& root,neomdl::ResourceResol
     if(selected>=0&&selected<stock_->GetItemCount())stock_->SetItemState(selected,wxLIST_STATE_SELECTED,wxLIST_STATE_SELECTED);
     selectStock(selected<stock_->GetItemCount()?int(selected):-1);
     if(type_==2051)try {preview_->setStore(root,resolver_,int(selected));}catch(const std::exception& e){preview_->clear();previewStatus_->SetLabel(wxui::toWx(e.what()));previewStatus_->Show();previewPage_->Layout();}
-    if(type_==2025)itemPreview_->refreshItem();
+    if(type_==2025) {properties_->Layout();details_->Layout();details_->FitInside();itemPreview_->refreshItem();}
 }
 bool BlueprintPanel::commit(std::size_t index) {
     try {
