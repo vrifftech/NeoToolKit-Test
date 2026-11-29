@@ -5,6 +5,7 @@
 #include <wx/panel.h>
 #include <wx/dnd.h>
 #include <array>
+#include "NeoItpPalette.hpp"
 
 class wxChoice;
 class wxListCtrl;
@@ -68,9 +69,13 @@ private:
     void selectScope();
     void rebuild();
     void filter();
+    void rebuildCategories();
     void placementModeChanged();
     void selectionChanged();
     wxChoice* scope_{};wxChoice* kind_{};wxChoice* surface_{};
+    wxChoice* view_{};wxChoice* category_{};
+    std::optional<neoitp::Catalog> palettes_;
+    std::vector<neoitp::Path> categories_;
     wxListCtrl* entries_{};wxSearchCtrl* search_{};wxToggleButton* place_{};
     ItemListView* itemList_{};wxTextCtrl* itemDetails_{};
     wxTextCtrl* heading_{};wxTextCtrl* height_{};wxTextCtrl* triggerSize_{};

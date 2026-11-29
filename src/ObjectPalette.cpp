@@ -49,6 +49,12 @@ ObjectPalette::ObjectPalette(wxWindow* parent,bool inventory):wxPanel(parent),in
     for(const auto& kind:kObjectKinds)kind_->Append(kind.label);
     kind_->SetSelection(0);box->Add(kind_,0,wxEXPAND|wxLEFT|wxRIGHT|wxBOTTOM,5);
     kind_->Show(!inventory_);
+    auto* viewRow=new wxBoxSizer(wxHORIZONTAL);
+    viewRow->Add(new wxStaticText(this,wxID_ANY,"View:"),0,wxALIGN_CENTER_VERTICAL|wxRIGHT,5);
+    view_=new wxChoice(this,wxID_ANY);view_->Append("List");view_->Append("ITP categories");view_->SetSelection(0);
+    viewRow->Add(view_,0);box->Add(viewRow,0,wxLEFT|wxRIGHT|wxBOTTOM,5);
+    category_=new wxChoice(this,wxID_ANY);category_->SetName("ITP category");category_->Hide();
+    box->Add(category_,0,wxEXPAND|wxLEFT|wxRIGHT|wxBOTTOM,5);
     search_=new wxSearchCtrl(this,wxID_ANY);search_->SetDescriptiveText(inventory_?"Search item name, template or source...":"Search template or source...");
     box->Add(search_,0,wxEXPAND|wxLEFT|wxRIGHT|wxBOTTOM,5);
     if(inventory_) {
@@ -90,6 +96,13 @@ ObjectPalette::ObjectPalette(wxWindow* parent,bool inventory):wxPanel(parent),in
         try {selectScope();}catch(const std::exception& e){wxui::showError(this,e);}
     });
     kind_->Bind(wxEVT_CHOICE,[this](wxCommandEvent&){filter();});
+    view_->Bind(wxEVT_CHOICE,[this](wxCommandEvent&){
+        const bool categories=view_->GetSelection()==1;
+        category_->Show(categories);kind_->Show(!categories&&!inventory_);
+        if(categories)rebuildCategories();
+        Layout();filter();
+    });
+    category_->Bind(wxEVT_CHOICE,[this](wxCommandEvent&){filter();});
     search_->Bind(wxEVT_TEXT,[this](wxCommandEvent&){filter();});
     entries_->Bind(wxEVT_LIST_ITEM_SELECTED,[this](wxListEvent& event){setPlacementEnabled(placementEnabled_);selectionChanged();event.Skip();});
     entries_->Bind(wxEVT_LIST_ITEM_DESELECTED,[this](wxListEvent& event){selectionChanged();event.Skip();});
@@ -112,16 +125,17 @@ void ObjectPalette::setResources(std::shared_ptr<neomdl::GameResourceSession> se
     for(const auto& module:active_->modules())if(!active_->moduleScope()||module.name!=active_->moduleScope()->name) {
         scopes_.push_back(module);scope_->Append(wxui::toWx(module.name));
     }
-    scope_->SetSelection(0);scope_->Enable();kind_->Enable();search_->Enable();rebuild();
+    scope_->SetSelection(0);scope_->Enable();kind_->Enable();search_->Enable();view_->Enable();rebuild();
 }
 void ObjectPalette::clear() {
     stopPlacing();active_.reset();selected_.reset();blueprints_.clear();scopes_.clear();
+    palettes_.reset();categories_.clear();category_->Clear();view_->Disable();
     archiveResources_={};
     entries_->DeleteAllItems();scope_->Clear();scope_->Disable();kind_->Disable();search_->Disable();
     summary_->SetLabel("Choose Game resources to browse templates.");setPlacementEnabled(false);
 }
 void ObjectPalette::selectScope() {
-    blueprints_.clear();filter();
+    blueprints_.clear();palettes_.reset();categories_.clear();category_->Clear();filter();
     if(scope_->GetSelection()==0)selected_=active_;
     else {
         auto session=std::make_shared<neomdl::GameResourceSession>();std::string error;
@@ -151,21 +165,68 @@ void ObjectPalette::rebuild() {
     blueprints_.clear();for(auto& [key,entry]:entries)blueprints_.push_back(std::move(entry));
     if(inventory_)itemList_->setResources(selectedResources(),neoshared::game::findExistingPathCaseInsensitive(selected_->installation()->installPath/"dialog.tlk"),
         selected_->installation()->id=="kotor2"?neomdl::model::GameVersion::Kotor2:neomdl::model::GameVersion::Kotor1);
+    palettes_.reset();
+    if(view_->GetSelection()==1)rebuildCategories();
     filter();
+}
+void ObjectPalette::rebuildCategories() {
+    if(!palettes_) {
+        std::set<std::uint16_t> types;
+        for(const auto& entry:blueprints_)types.insert(entry.type);
+        palettes_=neoitp::load(selectedResources(),neoshared::game::findExistingPathCaseInsensitive(
+            selected_->installation()->installPath/"dialog.tlk"),types);
+        if(!palettes_->issues.empty()) {
+            std::string message;
+            for(const auto& issue:palettes_->issues)message+=issue+"\n";
+            wxMessageBox(wxui::toWx(message),"ITP palette errors",wxOK|wxICON_ERROR,this);
+        }
+    }
+    std::map<neoitp::Path,std::size_t> counts;
+    for(const auto& entry:blueprints_) {
+        neoitp::Path prefix;
+        for(const auto& part:palettes_->category(entry.type,entry.resref)) {
+            prefix.push_back(part);++counts[prefix];
+        }
+    }
+    categories_={{}};category_->Clear();category_->Append("All categories");
+    for(const auto& [path,count]:counts) {
+        std::string label;
+        for(const auto& part:path) {if(!label.empty())label+=" / ";label+=part;}
+        category_->Append(wxui::toWx(label+" ("+std::to_string(count)+")"));
+        categories_.push_back(path);
+    }
+    category_->SetSelection(0);
 }
 void ObjectPalette::filter() {
     stopPlacing();entries_->Freeze();entries_->DeleteAllItems();
     const auto term=search_->GetValue().Lower();const auto kind=kind_->GetSelection();
+    const bool itp=view_->GetSelection()==1;
     for(std::size_t i=0;i<blueprints_.size();++i) {
         const auto& entry=blueprints_[i];
-        if(kind>0&&entry.type!=kObjectKinds.at(kind-1).type)continue;
+        if(!itp&&kind>0&&entry.type!=kObjectKinds.at(kind-1).type)continue;
+        std::string paletteText;
+        if(itp&&palettes_) {
+            const auto path=palettes_->category(entry.type,entry.resref);
+            if(category_->GetSelection()>0) {
+                const auto& selected=categories_.at(category_->GetSelection());
+                if(path.size()<selected.size()||!std::equal(selected.begin(),selected.end(),path.begin()))continue;
+            }
+            for(const auto& part:path)paletteText+=" "+part;
+            if(const auto* item=palettes_->find(entry.type,entry.resref))paletteText+=" "+item->name;
+        }
         const auto name=inventory_?itemList_->itemName(entry.resref):std::string{};
-        if(!term.empty()&&!wxui::toWx(name+" "+entry.resref+"."+neomdl::resourceExtension(entry.type)+" "+kindFor(entry.type).label+" "+entry.source).Lower().Contains(term))continue;
+        if(!term.empty()&&!wxui::toWx(name+" "+entry.resref+"."+neomdl::resourceExtension(entry.type)+" "+kindFor(entry.type).label+" "+entry.source+paletteText).Lower().Contains(term))continue;
         const auto row=inventory_?itemList_->appendItem(entry.resref):entries_->InsertItem(entries_->GetItemCount(),wxui::toWx(entry.resref));
         if(!inventory_) {entries_->SetItem(row,1,kindFor(entry.type).label);entries_->SetItem(row,2,wxui::toWx(entry.source));}
         entries_->SetItemData(row,i);
     }
-    entries_->Thaw();summary_->SetLabel(wxui::toWx(std::string(inventory_?"Items: ":"Templates: ")+std::to_string(entries_->GetItemCount())));
+    entries_->Thaw();
+    std::string summary=std::string(inventory_?"Items: ":"Templates: ")+std::to_string(entries_->GetItemCount());
+    if(itp&&palettes_) {
+        if(palettes_->files==0)summary+=" — no ITP listings loaded";
+        if(!palettes_->issues.empty())summary+=" — ITP palette errors";
+    }
+    summary_->SetLabel(wxui::toWx(summary));
     setPlacementEnabled(placementEnabled_);
     selectionChanged();
 }
