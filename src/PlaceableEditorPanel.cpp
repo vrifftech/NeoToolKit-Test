@@ -4,6 +4,7 @@
 #include <neoshared/bif/ModFolder.hpp>
 #include "wx/GFFEditorPanel.hpp"
 #include "NeoViewState.hpp"
+#include "TemplateGame.hpp"
 #include <wx/button.h>
 #include <wx/dirdlg.h>
 #include <wx/notebook.h>
@@ -17,6 +18,12 @@ class ObjectBlueprints final : public ObjectEditorPanel {
 public:
     ObjectBlueprints(wxWindow* parent,neomodules::Context context,std::uint16_t type,GameResources games):ObjectEditorPanel(parent,std::move(context)),type_(type),games_(std::move(games)) {
         auto* box=new wxBoxSizer(wxVERTICAL);auto* tools=new wxBoxSizer(wxHORIZONTAL);
+        targetGame_=templateGameChoice(this,tools);
+        targetGame_->Bind(wxEVT_CHOICE,[this](wxCommandEvent&){try {
+            auto& source=sources_.at(identity_);const auto target=templateGame(targetGame_);
+            if(!editor_->applyPending()) {showTemplateGame(targetGame_,source.gameHint);return;}
+            source.gameHint=target;if(source.game&&templateGame(source.game)!=target)source.game.reset();refresh(true);
+        }catch(const std::exception& e){wxui::showError(this,e);}});
         auto* save=save_=new wxButton(this,wxID_ANY,wxString("Save ")+blueprintType(type_).signature);tools->Add(save,0,wxALL,4);
         auto* undo=undo_=new wxButton(this,wxID_ANY,"Undo");tools->Add(undo,0,wxALL,4);
         auto* redo=redo_=new wxButton(this,wxID_ANY,"Redo");tools->Add(redo,0,wxALL,4);
@@ -56,9 +63,9 @@ public:
             if(dialog.ShowModal()!=wxID_OK)return;
             const auto path=neosettings::pathFromWx(dialog.GetPath());const auto installation=neoshared::game::inspectGameInstallation(path);
             if(!installation||(installation->id!="kotor"&&installation->id!="kotor2"))throw std::runtime_error("Choose a K1 or K2 installation containing chitin.key and its game data.");
-            source.game=games_(source.source.module,path/"chitin.key");refresh(true);
+            source.game=games_(source.source.module,path/"chitin.key");source.gameHint=templateGame(source.game);refresh(true);
         }catch(const std::exception& e){wxui::showError(this,e);}});
-        editor_->clear();resources_->Disable();save_->Disable();
+        editor_->clear();resources_->Disable();save_->Disable();targetGame_->Disable();
     }
     ~ObjectBlueprints() override {DestroyChildren();}
     bool openFile(const std::filesystem::path& path) override {if(!editor_->applyPending())return false;const auto opened=fields_->openFile(path);if(opened)tabs_->SetSelection(0);return opened;}
@@ -70,7 +77,7 @@ public:
     }
     void resourceContextChanged() override {
         if(!editor_->applyPending())return;
-        for(auto& [identity,source]:sources_)source.game=games_(source.source.module,source.game?source.game->installation()->installPath/"chitin.key":source.source.sourcePath);
+        for(auto& [identity,source]:sources_) {source.game=games_(source.source.module,source.game?source.game->installation()->installPath/"chitin.key":source.source.sourcePath);retainTemplateGame(source.gameHint,source.game);}
         refresh(true);
     }
     bool canClose() override {return editor_->applyPending()&&fields_->canClose();}
@@ -118,21 +125,22 @@ private:
     }catch(const std::exception& e){restoring_=false;wxui::showError(this,e);}
     SourceContext makeContext(neoshared::ResourceDocument source,std::shared_ptr<ArchiveContext> archive={}) {
         if(source.module.empty())source.module=neoshared::bif::ModFolder::moduleName(source.sourcePath);
-        auto game=archive?archive->game:games_(source.module,source.sourcePath);SourceContext result;result.source=std::move(source);result.archive=std::move(archive);result.game=std::move(game);return result;
+        auto game=archive?archive->game:games_(source.module,source.sourcePath);SourceContext result;result.source=std::move(source);result.archive=std::move(archive);result.game=std::move(game);result.gameHint=templateGame(result.game);return result;
     }
     void refresh(bool resources=false) try {
         const auto* model=fields_->activeModel();const bool supported=model&&model->loaded()&&model->fileType().compare(0,3,blueprintType(type_).signature)==0;
-        editor_->Enable(supported);resources_->Enable(supported);save_->Enable(supported);
+        editor_->Enable(supported);resources_->Enable(supported);save_->Enable(supported);targetGame_->Enable(supported);
         if(!supported) {editor_->clear();undo_->Disable();redo_->Disable();selectedModel_=model;tabs_->ChangeSelection(1);return;}
         auto identity=fields_->activeResourceIdentity();if(identity.empty())identity=neomdl::resourceFileIdentity(fields_->activeFilename());
         if(resources||identity_!=identity||selectedModel_!=model) {
             if(selectedModel_==model&&identity_!=identity)sources_.insert_or_assign(identity,sources_.at(identity_));
             if(!sources_.count(identity)) {neoshared::ResourceDocument source;source.sourcePath=fields_->activeFilename();sources_.emplace(identity,makeContext(std::move(source)));}
-            const auto& source=sources_.at(identity);
+            const auto& source=sources_.at(identity);identity_=identity;selectedModel_=model;showTemplateGame(targetGame_,source.gameHint);
+            if(!source.gameHint) {editor_->clear();game_->SetLabel("Choose the target game to edit this template.");captureHistory();return;}
             const auto extension=neomdl::resourceKey(neoshared::pathToUtf8(source.source.sourcePath.extension()));
             const auto directory=extension==neomdl::resourceKey(std::string(".")+blueprintType(type_).signature)?source.source.sourcePath.parent_path():std::filesystem::path{};
             auto local=directory.empty()?neomdl::ResourceResolver{}:neomdl::directoryResources(directory);
-            auto game=source.game?source.game->resolver():neomdl::ResourceResolver([captured=context_.captureScopedResourceResolver(source.source.module)](const std::string& name,std::uint16_t type){return captured(name,type,neomdl::resourceLoadJob());});
+            auto game=source.game?source.game->resolver():neomdl::ResourceResolver{};
             identity_=identity;selectedModel_=model;
             game_->SetLabel(source.game?(source.game->installation()->id=="kotor"?"Knights of the Old Republic":"The Sith Lords"):"Choose Game resources for a K1 or K2 preview");
             editor_->setResourceContext(source.game,nullptr,directory,source.archive);
@@ -140,14 +148,15 @@ private:
                 if(mod&&mod->shadows(name,type,scope))return mod->resolve(name,type,scope,neomdl::resourceLoadJob());
                 if(archive)if(auto resource=archive->resources(name,type))return resource;
                 if(local)if(auto resource=local(name,type))return resource;
-                return game(name,type);
-            },source.game?(source.game->installation()->id=="kotor"?neomdl::model::GameVersion::Kotor1:neomdl::model::GameVersion::Kotor2):source.gameHint.value_or(neomdl::model::GameVersion::Kotor2));
-        }else editor_->refresh(*model->gff().root());
+                return game?game(name,type):std::optional<neoshared::ResourceDocument>{};
+            },*source.gameHint);
+        }else if(sources_.at(identity).gameHint)editor_->refresh(*model->gff().root());else editor_->Disable();
         captureHistory();
     }catch(const std::exception& e){editor_->clear();selectedModel_=nullptr;wxui::showError(this,e);}
     std::uint16_t type_;GameResources games_;
     std::map<std::string,SourceContext> sources_;
     neogff::ui::GFFEditorPanel* fields_{};BlueprintControls* editor_{};
+    wxChoice* targetGame_{};
     wxNotebook* tabs_{};wxStaticText* game_{};wxButton* resources_{};wxButton* save_{};int saveId_{};int newId_{wxID_NONE};wxButton* undo_{};wxButton* redo_{};bool restoring_{};
     std::string identity_;const neogff::GffModel* selectedModel_{};
 };

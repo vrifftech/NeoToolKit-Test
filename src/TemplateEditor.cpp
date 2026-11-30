@@ -101,6 +101,7 @@ struct Loaded {
     std::map<std::string,std::string> names;
     std::shared_ptr<neomdl::ModelDocument> model;
     std::array<neomdl::ObjectAnimationCommand,4> doors;
+    neomdl::ObjectAnimationCommand initialDoor;
     neomdl::ui::PreparedSceneAudioPlayback audio;
     neomdl::AreaSoundRecord sound;
     std::vector<std::filesystem::path> paths;
@@ -114,13 +115,13 @@ struct TemplateEditor::Impl {
     TemplateEditor& owner;std::uint16_t type;Edit edit;Mutate mutate;bool instanceOverrides;
     const Root* root{};neomdl::ResourceResolver resolver;neomdl::model::GameVersion game{};
     std::vector<TemplateField> specs;std::vector<wxWindow*> controls;std::vector<bool> dirty;
-    std::vector<wxStaticText*> labels;std::array<wxCheckBox*,24> hours{};wxStaticText* trapDCs{};
+    std::map<std::size_t,wxButton*> tlkButtons;std::vector<wxStaticText*> labels;std::array<wxCheckBox*,24> hours{};wxStaticText* trapDCs{};
     wxGrid* entries{};wxButton* remove{};wxButton* up{};wxButton* down{};
     wxStaticText* status{};wxStaticText* heading{};wxStaticBitmap* portrait{};
     wxPanel* diagram{};neomdl::ui::ModelCanvas* canvas{};wxChoice* pose{};
     wxSpinCtrlDouble* distance{};wxSpinCtrl* hour{};wxButton* playOne{};wxButton* playList{};
     wxTimer timer;std::future<Loaded> worker;std::shared_ptr<std::atomic<bool>> cancel;
-    Loaded loaded;std::vector<std::string> key;bool needCatalog{},requested{},changing{},invalid{},customPose{};int selected{-1},audioMode{};
+    Loaded loaded;std::vector<std::string> key;bool needCatalog{},requested{},changing{},invalid{};int selected{-1},audioMode{};
     std::unique_ptr<neomdl::ui::SceneAudioDevice> device;
     neomdl::SceneAudioRuntime audio;neomdl::ui::SceneAudioPreparedBuffers buffers;
     std::map<std::uint64_t,neomdl::SceneAudioPlay> voices;
@@ -169,7 +170,13 @@ void TemplateEditor::Impl::build() {
             c->Bind(wxEVT_KILL_FOCUS,[this,i](wxFocusEvent& e){if(dirty[i])commit(i);e.Skip();});
         }
         control->SetToolTip(wxui::toWx(f.tooltip));controls.push_back(control);dirty.push_back(false);
-        grid->Add(control,0,wxALL|((f.kind==K::Number||f.kind==K::LocalizedRef||f.kind==K::Flag||f.kind==K::Color||f.kind==K::Hours)?int(wxALIGN_LEFT):int(wxEXPAND)),5);
+        if(f.kind==K::LocalizedText) {
+            auto* row=new wxBoxSizer(wxHORIZONTAL);row->Add(control,1,wxEXPAND);
+            auto* tlk=new wxButton(page,wxID_ANY,"Use TLK");tlkButtons.emplace(i,tlk);row->Add(tlk,0,wxLEFT,4);
+            tlk->SetToolTip("Remove only the embedded English override. The TLK reference and other translations are preserved.");
+            tlk->Bind(wxEVT_BUTTON,[this,name=f.name](wxCommandEvent&){try {if(apply()) {mutate([&](auto& model){useBlueprintTlk(model,name);},"Use TLK for "+name);refresh();}}catch(const std::exception& e){wxui::showError(&owner,e);}});
+            grid->Add(row,0,wxALL|wxEXPAND,5);
+        } else grid->Add(control,0,wxALL|((f.kind==K::Number||f.kind==K::LocalizedRef||f.kind==K::Flag||f.kind==K::Color||f.kind==K::Hours)?int(wxALIGN_LEFT):int(wxEXPAND)),5);
     }
     if(type==2032&&!instanceOverrides) {
         auto [page,grid]=pages.at("Traps");auto* label=new wxStaticText(page,wxID_ANY,"Trap DCs (base)");
@@ -221,8 +228,8 @@ void TemplateEditor::Impl::build() {
         portrait=new wxStaticBitmap(view,wxID_ANY,wxNullBitmap);preview->Add(portrait,0,wxALL,4);portrait->Hide();portrait->SetToolTip("Portrait resolved from the selected creature UTC and game resources.");
         canvas=new neomdl::ui::ModelCanvas(view);preview->Add(canvas,1,wxEXPAND);
         auto* tools=new wxWrapSizer;auto* frame=new wxButton(view,wxID_ANY,"Frame model");tools->Add(frame,0,wxALL,4);frame->SetToolTip("Fit the preview camera around the selected model.");frame->Bind(wxEVT_BUTTON,[this](wxCommandEvent&){canvas->frameModel();});
-        pose=new wxChoice(view,wxID_ANY);pose->SetToolTip(type==2042?"Preview the closed, either open, or destroyed state. Change Initial state to save a different starting state.":"Preview an animation from the selected creature model. This does not change the encounter or UTC.");tools->Add(pose,0,wxALL,4);
-        pose->Bind(wxEVT_CHOICE,[this](wxCommandEvent&){try{customPose=true;setPose();}catch(const std::exception& e){wxui::showError(&owner,e);}});preview->Add(tools,0,wxEXPAND);
+        pose=new wxChoice(view,wxID_ANY);pose->SetToolTip(type==2042?"Template state follows the loader, including static busted animation. Other choices preview a state without changing the template.":"Preview an animation from the selected creature model. This does not change the encounter or UTC.");tools->Add(pose,0,wxALL,4);
+        pose->Bind(wxEVT_CHOICE,[this](wxCommandEvent&){try{setPose();}catch(const std::exception& e){wxui::showError(&owner,e);}});preview->Add(tools,0,wxEXPAND);
     } else {
         diagram=new wxPanel(view);diagram->SetToolTip(type==2058?"Preview the resolved map-note text and initial visibility. The module supplies the actual map and marker position.":type==2032?"Display the stored trigger geometry. Edit the placed footprint in the module view.":"Sound source, distance limits and preview listener position in game units.");diagram->SetBackgroundStyle(wxBG_STYLE_PAINT);diagram->SetMinSize(owner.FromDIP(wxSize(280,200)));
         diagram->Bind(wxEVT_PAINT,[this](wxPaintEvent&){wxAutoBufferedPaintDC dc(diagram);draw(dc);});
@@ -257,16 +264,16 @@ void TemplateEditor::Impl::refresh() {
         bool enabled=!f.k2||k2;
         const auto& tip=k2&&!f.k2Tooltip.empty()?f.k2Tooltip:f.tooltip;c->SetToolTip(wxui::toWx(tip));labels[i]->SetToolTip(wxui::toWx(tip));
         if(type==2040&&f.name=="DifficultyIndex")labels[i]->SetLabel(k2?"Script difficulty":"Difficulty");
-        if(type==2042&&f.name=="GenericType")enabled=(unsigned(number(*root,"Appearance"))&255u)==0;
+        if(type==2042&&f.name=="GenericType")enabled=(unsigned(number(*root,"Appearance"))&255u)==0||number(*root,"Static")!=0;
         if(type==2042&&f.name=="OpenLockDC")enabled=!k2||number(*root,"OpenLockDiff",1)==4;
         if(type==2042&&f.name=="OpenLockDiffMod")enabled=k2&&number(*root,"OpenLockDiff",1)!=4;
-        if(type==2042&&f.name=="TweakColor")enabled=k2&&number(*root,"UseTweakColor")!=0;
+        if((type==2042||type==2044)&&f.name=="TweakColor")enabled=k2&&number(*root,"UseTweakColor")!=0;
         if(type==2042&&f.name=="Portrait")enabled=number(*root,"PortraitId",65535)>=65534;
         if(type==2042&&f.group=="Traps"&&f.name!="TrapFlag")enabled=number(*root,"TrapFlag")!=0;
         if(type==2032&&!instanceOverrides) {
             const int trigger=int(number(*root,"Type"));
             if(f.group=="Traps"||f.name=="Faction"||f.name=="OnDisarm"||f.name=="OnTrapTriggered")enabled=trigger==2;
-            if(f.group=="Transition")enabled=trigger==1;
+            if(f.group=="Transition"&&f.name!="LinkedTo"&&f.name!="LinkedToFlags")enabled=trigger==1;
             if(f.name=="Cursor")enabled=trigger==0;
         }
         if(type==2035) {
@@ -277,9 +284,12 @@ void TemplateEditor::Impl::refresh() {
         }
         if(type==2058&&(f.name=="MapNote"||f.name=="MapNoteEnabled"))enabled=number(*root,"HasMapNote")!=0;
         if(type==2035&&f.name=="Hours")enabled=number(*root,"Times",3)==0;
-        c->Enable(enabled);std::string v=value(*root,f.name,f.initial);
+        c->Enable(enabled);if(const auto button=tlkButtons.find(i);button!=tlkButtons.end())button->second->Enable(enabled);std::string v=value(*root,f.name,f.initial);
         if(f.type=="CHAR")if(const auto* stored=dynamic_cast<const neogff::GffCharField*>(root->GetFieldByLabel(f.name)))v=std::to_string(static_cast<std::int8_t>(stored->value));
-        if(f.kind==K::Flag)static_cast<wxCheckBox*>(c)->SetValue(std::stoll(v)!=0);
+        if(f.kind==K::Flag) {
+            const bool forced=type==2042&&f.label=="Plot / invulnerable"&&number(*root,"Static")!=0;
+            static_cast<wxCheckBox*>(c)->SetValue(forced||std::stoll(v)!=0);if(forced)c->Disable();
+        }
         else if(f.kind==K::Color) {
             const auto color=std::stoull(v);static_cast<wxColourPickerCtrl*>(c)->SetColour(wxColour(color&255u,(color>>8u)&255u,(color>>16u)&255u));
         } else if(f.kind==K::Hours) {
@@ -309,10 +319,6 @@ void TemplateEditor::Impl::refresh() {
         const auto color=std::uint32_t(number(*root,"TweakColor"));effects.perObjectIllumination={{float(color&255u)/255,float((color>>8u)&255u)/255,float((color>>16u)&255u)/255}};
         std::string error;if(!canvas->setOwnerVisualEffects(0,effects,error))status->SetLabel(wxui::toWx(error));
     }
-    if(type==2042&&!customPose&&loaded.model&&pose->GetCount()==4) {
-        const int state=int(number(*root,"OpenState"));
-        if(state>=0&&state<4&&pose->GetSelection()!=state) {pose->SetSelection(state);try{setPose();}catch(const std::exception& e){status->SetLabel(wxui::toWx(e.what()));}}
-    }
     if(type==2058&&loaded.tlk)try {
         heading->SetLabel(wxui::toWx(localized(*root,"LocalizedName",*loaded.tlk)));status->SetLabel(wxui::toWx(loaded.catalogErrors+loaded.errors));
     }catch(const std::exception& e){status->SetLabel(wxui::toWx(e.what()));}
@@ -341,7 +347,7 @@ bool TemplateEditor::Impl::commit(std::size_t i) {
             const auto recommended=f.name=="RecCreatures"?std::stod(v):number(*root,"RecCreatures",2);
             if(maximum<recommended)throw std::invalid_argument("Maximum creatures must be at least Recommended creatures.");
         }
-        stopAudio();if(f.name=="OpenState")customPose=false;changing=true;
+        stopAudio();changing=true;
         if(type==2058&&f.name=="HasMapNote"&&v=="1"&&!root->GetFieldByLabel("MapNote")) {
             mutate([&](neogff::GffModel& model){model.addField({},"MapNote","CExoLocString","-1");editBlueprintField(model,path,f.type,v);},"Enable waypoint map note");
         } else edit(path,f.type,v,f.label);
@@ -419,7 +425,7 @@ void TemplateEditor::Impl::changeList(int action) {
 void TemplateEditor::Impl::request() {
     if(!root||changing)return;
     std::vector<std::string> next;
-    if(type==2042)for(const auto* name:{"Appearance","GenericType"})next.push_back(value(*root,name,"0"));
+    if(type==2042)for(const auto* name:{"Appearance","GenericType","Static","OpenState"})next.push_back(value(*root,name,"0"));
     if(type==2040) {next.push_back(std::to_string(selected));if(const auto* items=entriesList())for(const auto& item:items->allStructs())next.push_back(value(*item,"ResRef"));}
     if(type==2058) {next.push_back("waypoint");}
     if(key!=next||needCatalog) {
@@ -431,7 +437,7 @@ void TemplateEditor::Impl::request() {
 void TemplateEditor::Impl::clear() {
     if(cancel)cancel->store(true);
     changing=false;requested=false;needCatalog=false;stopAudio();root=nullptr;key.clear();
-    if(canvas) {canvas->setDocument(nullptr);canvas->setLoading(false);}loaded={};std::fill(dirty.begin(),dirty.end(),false);invalid=false;selected=-1;customPose=false;
+    if(canvas) {canvas->setDocument(nullptr);canvas->setLoading(false);}loaded={};std::fill(dirty.begin(),dirty.end(),false);invalid=false;selected=-1;
     if(entries) {entries->DisableCellEditControl();if(entries->GetNumberRows())entries->DeleteRows(0,entries->GetNumberRows());}
     if(portrait) {portrait->SetBitmap(wxNullBitmap);portrait->Hide();}if(pose)pose->Clear();owner.Disable();
 }
@@ -470,6 +476,10 @@ void TemplateEditor::Impl::launch() {
             auto resource=resolver(name,2002);if(!resource)throw std::runtime_error("Missing door model: "+name+".mdl");
             out.model=std::make_shared<neomdl::ModelDocument>();out.model->openResource(std::move(*resource),resolver,job,game);
             out.status=name;
+            const bool isStatic=number(root,"Static")!=0;
+            const auto staticAnimation=isStatic?out.tables.stringValue("genericdoors",unsigned(number(root,"GenericType")),"StaticAnim"):std::string{};
+            out.initialDoor=neomdl::doorTemplateAnimation(std::uint8_t(number(root,"OpenState")),true,isStatic,staticAnimation);
+            std::string initialError;if(!neomdl::resolveObjectAnimation(out.initialDoor,resolver,*out.model,initialError))out.errors+="Template state: "+initialError+"\n";
             for(unsigned i=0;i<4;++i) {out.doors[i]=neomdl::doorOpenStateAnimation(std::uint8_t(i),1);std::string error;if(!neomdl::resolveObjectAnimation(out.doors[i],resolver,*out.model,error))out.errors+="Door state "+std::to_string(i)+": "+error+"\n";}
         }catch(const neoshared::bif::JobCancelled&){throw;}catch(const std::exception& e){report(e);}
         if(type==2040) {
@@ -544,7 +554,7 @@ void TemplateEditor::Impl::accept(Loaded next) {
     if(canvas) {
         canvas->setDocument(loaded.model.get());canvas->setLoading(false);pose->Clear();
         if(loaded.model) {
-            if(type==2042) {for(const auto* label:{"Closed","Open, side 1","Open, side 2","Destroyed"})pose->Append(label);const auto state=int(number(*root,"OpenState"));pose->SetSelection(state>=0&&state<4?state:wxNOT_FOUND);}
+            if(type==2042) {for(const auto* label:{"Template state","Closed","Open, side 1","Open, side 2","Destroyed"})pose->Append(label);pose->SetSelection(0);}
             else {pose->Append("Bind pose");for(std::size_t i=0;i<loaded.model->animations().size();++i)pose->Append(wxui::toWx(loaded.model->animation(i).name));pose->SetSelection(0);}
             try {setPose();}catch(const std::exception& e){loaded.errors+=std::string(e.what())+"\n";}
         }
@@ -578,7 +588,7 @@ void TemplateEditor::Impl::tick() {
 void TemplateEditor::Impl::setPose() {
     if(!loaded.model||pose->GetSelection()==wxNOT_FOUND)return;
     if(type==2042) {
-        const auto& command=loaded.doors.at(std::size_t(pose->GetSelection()));canvas->clearAnimationRuns();
+        const auto& command=pose->GetSelection()==0?loaded.initialDoor:loaded.doors.at(std::size_t(pose->GetSelection()-1));canvas->clearAnimationRuns();
         if(command.playEmpty)return;
         const auto clip=loaded.model->findAnimation(command.animationName);
         if(!clip)throw std::runtime_error("Door animation is unavailable for "+wxui::toStd(pose->GetStringSelection())+".");

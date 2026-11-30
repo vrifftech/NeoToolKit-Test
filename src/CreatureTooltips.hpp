@@ -7,10 +7,10 @@ namespace neotoolkit {
 inline const char* creatureFieldTooltip(const std::string& field) {
     static const std::map<std::string,const char*> text={
         {"Tag","Identifier used by scripts to find or recognize this creature. It can differ from the UTC filename."},
-        {"FirstName","English first name stored in this UTC. A valid TLK reference takes precedence; set the first-name TLK reference to -1 to use embedded text."},
-        {"FirstName(strref)","String number in the game's dialogue text table for the first name. Use -1 to use the name embedded in this UTC."},
-        {"LastName","English last name stored in this UTC. A valid TLK reference takes precedence; set the last-name TLK reference to -1 to use embedded text."},
-        {"LastName(strref)","String number in the game's dialogue text table for the last name. Use -1 to use the name embedded in this UTC."},
+        {"FirstName","English first name stored in this UTC. An embedded English entry takes precedence, including an empty entry. Use TLK removes this override."},
+        {"FirstName(strref)","String number in the game's dialogue text table for the first name. Used when the requested language has no embedded entry. -1 means no TLK reference."},
+        {"LastName","English last name stored in this UTC. An embedded English entry takes precedence, including an empty entry. Use TLK removes this override."},
+        {"LastName(strref)","String number in the game's dialogue text table for the last name. Used when the requested language has no embedded entry. -1 means no TLK reference."},
         {"Conversation","Default dialogue resource for this creature. Enter the DLG name without its extension. Dialogue scripts can choose a different conversation."},
         {"Gender","Gender used by dialogue, scripts and game rules. Choose the visible character model separately through Appearance."},
         {"Race","Rules race from racialtypes.2da, used for racial abilities, restrictions and effects. Choose the visible character model separately through Appearance."},
@@ -58,8 +58,8 @@ inline const char* creatureFieldTooltip(const std::string& field) {
         {"ScriptUserDefine","Script handling user-defined events sent to this creature. Read the event number with GetUserDefinedEventNumber(). Enter the compiled script name without .ncs."},
         {"ScriptOnBlocked","Script handling a blocked-path event for an NPC, such as a blocking door. Enter the compiled script name without .ncs."},
         {"ScriptEndDialogu","Script run when this creature's dialogue ends. Enter the compiled script name without .ncs."},
-        {"Description","English description stored in this UTC. A valid TLK reference takes precedence. The game does not display this text in every creature interface."},
-        {"Description(strref)","String number in the game's dialogue text table for the description. Use -1 to use the description embedded in this UTC."},
+        {"Description","English description stored in this UTC. An embedded English entry takes precedence, including an empty entry. Use TLK removes this override. The game does not display this text in every creature interface."},
+        {"Description(strref)","String number in the game's dialogue text table for the description. Used when the requested language has no embedded entry. -1 means no TLK reference."},
         {"DuplicatingHead","Explicit heads.2da row for an appearance with a separate head. 255 uses the appearance's head selection. An explicit override takes precedence over Use backup head."},
         {"UseBackupHead","Selects the appearance row's backuphead instead of normalhead. Applies to appearances with a separate head when Head override is 255."},
         {"IsPC","Uses player-character rules, including level-history-based stats and the PC perception profile. This flag alone does not recruit the creature into the party."},
@@ -83,13 +83,15 @@ inline const char* creatureFieldTooltip(const std::string& field) {
 inline const char* creatureColumnTooltip(int list,int column) {
     static const char* const text[][3]={
         {"Skill ranks before ability modifiers, equipment and effects. Each row corresponds to a fixed skill."},
-        {"Class from classes.2da, used for class progression and abilities. The creature needs at least one class and can have up to three distinct classes.","Levels in this class. The creature's total level is the sum of its class levels. Editing this value does not automatically populate feats, powers or skill ranks."},
+        {"Class from classes.2da, used for class progression and abilities. The creature needs at least one class and can have up to three distinct classes.","Levels in this class. The creature's total level is the sum of its class levels. The game stores levels in a byte; the total must also fit 0 to 255. Editing this value does not populate feats, powers or skill ranks, or rewrite LvlStatList history."},
         {"Feat from feat.2da granted to the creature. Choose the intended feat or upgrade tier; the editor does not automatically add prerequisite entries."},
         {"Force power from spells.2da known by the selected class. Add each intended power or upgrade tier to that class's list."},
         {"Spell or ability from spells.2da granted through the creature's special-ability list, separately from its class power lists.","Makes this special-ability entry available for use. Checked stores 1; unchecked stores 0. This field is a readiness value, not a use count.","Caster level supplied for this special ability. Its script determines how the value affects duration, damage or other results."},
         {"Slot in which the item starts equipped. The item must be compatible with that slot. Alternate weapon slots are available in K2.","UTI resource used to create the equipped item. Enter the item filename without .uti, up to 16 characters.","Whether this equipped item can be left as loot when the creature dies. Use 1 for droppable or 0 for undroppable."},
         {"UTI resource used to create an item carried in the creature's inventory. Enter the item filename without .uti, up to 16 characters.","Whether this carried item can be left as loot when the creature dies. Use 1 for droppable or 0 for undroppable."},
     };
+    if(list==7)return "Initial local boolean read by creature scripts. Each numbered row maps to one packed bit in SWVarTable; unrelated bits are preserved.";
+    if(list==8)return "Initial local number read by creature scripts. Values range from 0 to 255; the row is the script variable index.";
     return text[list][column];
 }
 inline const char* creatureSkillTooltip(int row) {

@@ -18,6 +18,7 @@ class wxSplitterWindow;
 namespace neotoolkit {
 
 class ItemListView;
+class ItemProperties;
 
 class BlueprintPanel final : public wxPanel {
 public:
@@ -69,6 +70,7 @@ private:
     ShopPreview* preview_{};
     wxPanel* previews_{};ItemPreview* itemPreview_{};
     BlueprintControls* object_{};
+    ItemProperties* itemProperties_{};
     wxButton* add_{};wxButton* duplicate_{};wxButton* remove_{};wxButton* itemFields_{};
     wxButton* save_{};wxButton* undo_{};wxButton* redo_{};wxSplitterWindow* split_{};
 };

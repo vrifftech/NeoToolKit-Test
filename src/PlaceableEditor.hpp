@@ -14,12 +14,15 @@
 #include <future>
 
 class wxStaticText;
+class wxTextCtrl;
+class wxButton;
 class wxChoice;
 namespace neomdl::ui {class ModelCanvas;}
 
 namespace neotoolkit {
 
 class CreatureLists;
+class ItemListView;
 
 class ObjectEditor final : public BlueprintControls {
 public:
@@ -49,10 +52,14 @@ private:
     };
     bool commit(std::size_t index);
     void loadChoices();
+    void refreshInventory();
+    void selectInventory(long index);
+    void changeInventory(int action);
     void updatePreview();
     void updateCreaturePreview();
     void tickCreaturePreview();
     Edit edit_;
+    Mutate mutate_;
     std::uint16_t type_;
     const neogff::GffStruct* root_{};
     neomdl::model::GameVersion game_{neomdl::model::GameVersion::Kotor2};
@@ -67,6 +74,10 @@ private:
     std::shared_ptr<std::atomic<bool>> previewCancel_;
     bool creatureRequested_{},loadChoiceTables_{};
     CreatureLists* lists_{};
+    ItemListView* inventory_{};
+    wxTextCtrl* itemDescription_{};
+    wxButton* addItem_{};wxButton* duplicateItem_{};wxButton* removeItem_{};
+    std::vector<std::string> inventoryKey_;
     std::string resourceErrors_,previewStatus_;
     wxChoice* animationPicker_{};
     neomdl::ui::ModelCanvas* canvas_{};
@@ -82,6 +93,9 @@ public:
     virtual bool openResource(neoshared::ResourceDocument resource,std::shared_ptr<ArchiveContext> archive={})=0;
 };
 ObjectEditorPanel* createObjectEditorPanel(wxWindow* parent,neomodules::Context context,std::uint16_t type,GameResources games);
+
+// Remove only the English embedded override, preserving other translations.
+void useBlueprintTlk(neogff::GffModel& model,const std::string& field);
 
 // Materialize an omitted optional property only when the user edits it.
 void editBlueprintField(neogff::GffModel& model,const std::string& path,const std::string& type,const std::string& value);

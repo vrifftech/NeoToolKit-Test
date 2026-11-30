@@ -2,6 +2,7 @@
 #include "BlueprintEditor.hpp"
 #include "wx/GFFEditorPanel.hpp"
 #include "NeoViewState.hpp"
+#include "TemplateGame.hpp"
 #include <wx/button.h>
 #include <wx/dirdlg.h>
 #include <wx/notebook.h>
@@ -17,6 +18,7 @@ class StoreEditor final : public StoreEditorPanel {
         std::shared_ptr<neomdl::GameResourceSession> game;
         neomdl::ResourceResolver resources;
         std::filesystem::path directory;
+        TemplateGame gameHint;
     };
 public:
     StoreEditor(wxWindow* parent,neomodules::Context context,GameResources games,
@@ -25,6 +27,12 @@ public:
         auto* box=new wxBoxSizer(wxVERTICAL);
         auto* header=new wxBoxSizer(wxHORIZONTAL);
         source_=new wxStaticText(this,wxID_ANY,"Open a merchant UTM resource.");header->Add(source_,1,wxALIGN_CENTER_VERTICAL|wxALL,6);
+        targetGame_=templateGameChoice(this,header);
+        targetGame_->Bind(wxEVT_CHOICE,[this](wxCommandEvent&){try {
+            auto& store=current();const auto target=templateGame(targetGame_);
+            if(!merchant_->applyPending()) {showTemplateGame(targetGame_,store.gameHint);return;}
+            store.gameHint=target;if(store.game&&templateGame(store.game)!=target)store.game.reset();bindResources(store);refresh(true);
+        }catch(const std::exception& e){wxui::showError(this,e);}});
         back_=new wxButton(this,wxID_ANY,"Back to archive");header->Add(back_,0,wxALL,4);back_->Hide();
         back_->Bind(wxEVT_BUTTON,[this](wxCommandEvent&){try {current().parent->show();}catch(const std::exception& e){wxui::showError(this,e);}});
         auto* assets=new wxButton(this,wxID_ANY,"Game resources...");header->Add(assets,0,wxALL,4);
@@ -36,7 +44,7 @@ public:
                 if(dialog.ShowModal()!=wxID_OK)return;
                 const auto path=neosettings::pathFromWx(dialog.GetPath());const auto installation=neoshared::game::inspectGameInstallation(path);
                 if(!installation||(installation->id!="kotor"&&installation->id!="kotor2"))throw std::runtime_error("Choose a K1 or K2 installation containing chitin.key and its game data.");
-                store.game=games_(store.source.module,path/"chitin.key");bindResources(store);refresh(true);
+                store.game=games_(store.source.module,path/"chitin.key");store.gameHint=templateGame(store.game);bindResources(store);refresh(true);
             } catch(const std::exception& e){wxui::showError(this,e);}
         });
         box->Add(header,0,wxEXPAND);tabs_=new wxNotebook(this,wxID_ANY);
@@ -44,6 +52,7 @@ public:
         actions.sourceNote="";actions.saveLabel="Save UTM";
         actions.fields=[this]{tabs_->SetSelection(1);};actions.save=[this]{save();};
         actions.edit=[this](const auto& path,const auto& type,const auto& value,const auto&){editBlueprintField(*fields_->activeModel(),path,type,value);edited();};
+        actions.mutate=[this](const auto& change,const auto&){change(*fields_->activeModel());edited();};
         actions.addItem=[this](neoshared::ResourceDocument item,const neomdl::ResourceResolver&) {
             auto& root=*fields_->activeModel()->gff().root();
             if(!root.GetFieldByLabel("ItemList"))root.AddField(std::make_unique<neogff::GffList>("ItemList"));
@@ -86,7 +95,7 @@ public:
         fields_->Bind(neogff::ui::EVT_GFF_DOCUMENT_CHANGING,[this](wxNotifyEvent& event){if(!merchant_->applyPending())event.Veto();});
         fields_->Bind(neogff::ui::EVT_GFF_DOCUMENT_EDITED,[this](wxCommandEvent&){refresh(false);});
         tabs_->Bind(wxEVT_NOTEBOOK_PAGE_CHANGING,[this](wxBookCtrlEvent& event){if(event.GetEventObject()==tabs_&&!merchant_->applyPending())event.Veto();else event.Skip();});
-        box->Add(tabs_,1,wxEXPAND);SetSizer(box);merchant_->Disable();
+        box->Add(tabs_,1,wxEXPAND);SetSizer(box);merchant_->Disable();targetGame_->Disable();
     }
     ~StoreEditor() override {DestroyChildren();}
     bool openFile(const std::filesystem::path& path) override {if(!merchant_->applyPending())return false;const bool ok=fields_->openFile(path);if(ok)tabs_->SetSelection(0);return ok;}
@@ -101,7 +110,7 @@ public:
         if(!merchant_->applyPending())return;
         for(auto& [identity,store]:stores_) {
             const auto source=store.game?store.game->installation()->installPath/"chitin.key":store.source.sourcePath;
-            store.game=games_(store.source.module,source);bindResources(store);
+            store.game=games_(store.source.module,source);retainTemplateGame(store.gameHint,store.game);bindResources(store);
         }
         refresh(true);
     }
@@ -118,36 +127,43 @@ private:
         auto game=parent?parent->game:games_(module,source.sourcePath);
         const auto directory=(source.sourcePath.has_extension()&&neomdl::resourceKey(neoshared::pathToUtf8(source.sourcePath.extension()))==".utm")?source.sourcePath.parent_path():std::filesystem::path{};
         source.module=module;
-        Store store{std::move(source),std::move(parent),std::move(game),{},directory};bindResources(store);return store;
+        const auto target=templateGame(game);Store store{std::move(source),std::move(parent),std::move(game),{},directory,target};bindResources(store);return store;
     }
     void bindResources(Store& store) {
         auto local=store.directory.empty()?neomdl::ResourceResolver{}:neomdl::directoryResources(store.directory);
-        auto game=store.game?store.game->resolver():neomdl::ResourceResolver([captured=context_.captureScopedResourceResolver(store.source.module)](const std::string& name,std::uint16_t type){return captured(name,type,{});});
+        auto game=store.game?store.game->resolver():neomdl::ResourceResolver{};
         store.resources=[parent=store.parent,game=std::move(game),local=std::move(local),mod=context_.captureModFolder(),scope=store.source.module](const std::string& name,std::uint16_t type) {
             if(mod&&mod->shadows(name,type,scope))return mod->resolve(name,type,scope,neomdl::resourceLoadJob());
             if(parent)if(auto resource=parent->resources(name,type))return resource;
             if(local)if(auto resource=local(name,type))return resource;
-            return game(name,type);
+            return game?game(name,type):std::optional<neoshared::ResourceDocument>{};
         };
     }
     void refresh(bool changed) {
         try {
             auto* model=fields_->activeModel();
-            if(!model||!model->loaded()||model->fileType().compare(0,3,"UTM")!=0) {merchant_->clear();merchant_->Disable();back_->Hide();return;}
+            if(!model||!model->loaded()||model->fileType().compare(0,3,"UTM")!=0) {merchant_->clear();merchant_->Disable();back_->Hide();targetGame_->Disable();return;}
             const auto identity=key();
-            selectedModel_=model;selectedKey_=identity;
             if(!stores_.count(identity)) {
                 neoshared::ResourceDocument source;source.identity=identity;source.type=2051;
                 source.sourcePath=fields_->activeFilename();source.fileName=neoshared::pathToUtf8(fields_->activeFilename().filename());
-                source.sourceDescription=neoshared::pathToUtf8(fields_->activeFilename());stores_.emplace(identity,makeStore(std::move(source)));
+                source.sourceDescription=neoshared::pathToUtf8(fields_->activeFilename());
+                auto store=makeStore(std::move(source));
+                if(selectedModel_==model) {
+                    const auto& previous=stores_.at(selectedKey_);store.gameHint=previous.gameHint;store.game=previous.game;bindResources(store);
+                }
+                stores_.emplace(identity,std::move(store));
             }
-            auto& store=current();merchant_->Enable();
+            selectedModel_=model;selectedKey_=identity;
+            auto& store=current();targetGame_->Enable();showTemplateGame(targetGame_,store.gameHint);
             const auto title=store.parent?store.parent->label+" > "+store.source.fileName:store.source.sourceDescription;
             source_->SetLabel(wxui::toWx(title+(model->dirty()?" *":"")));back_->Show(bool(store.parent));
             saveItem_->SetItemLabel(store.parent?"Update Parent Archive\tCtrl+S":"Save\tCtrl+S");
             merchant_->setSaveLabel(store.parent?"Update parent archive":"Save UTM");
             fields_->FindWindow(saveId_)->SetLabel(store.parent?"Update archive":"Save");
-            if(changed)merchant_->open(2051,store.game&&store.game->installation()->id=="kotor"?neomdl::model::GameVersion::Kotor1:neomdl::model::GameVersion::Kotor2,
+            if(!store.gameHint) {merchant_->clear();merchant_->Disable();source_->SetLabel("Choose the target game to edit this merchant.");setModuleTitle(wxui::toWx(title));Layout();return;}
+            merchant_->Enable();
+            if(changed)merchant_->open(2051,*store.gameHint,
                 title,*model->gff().root(),store.resources,store.game,std::make_shared<neoshared::bif::LooseArchiveCatalog>(),store.directory);
             else merchant_->refresh(*model->gff().root(),store.resources);
             setModuleTitle(source_->GetLabel());Layout();
@@ -170,6 +186,7 @@ private:
     }
     GameResources games_;
     std::map<std::string,Store> stores_;
+    wxChoice* targetGame_{};
     wxNotebook* tabs_{};wxStaticText* source_{};wxButton* back_{};
     BlueprintPanel* merchant_{};neogff::ui::GFFEditorPanel* fields_{};
     int saveId_{};wxMenuItem* saveItem_{};

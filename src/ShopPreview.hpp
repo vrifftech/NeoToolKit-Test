@@ -48,6 +48,7 @@ private:
     std::function<void(std::size_t)> selected_;
     int selection_{-1},firstRow_{};
     int markUp_{},bonusMarkup_{};
+    bool buyPage_{true};
     unsigned credits_{},onHand_{};
     wxRect2DDouble descriptionRect_;
     double descriptionScroll_{},descriptionMaximum_{};

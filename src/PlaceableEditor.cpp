@@ -1,7 +1,10 @@
 #include <gff/GffText.hpp>
 #include "PlaceableEditor.hpp"
 #include "CreatureLists.hpp"
+#include "ItemListView.hpp"
+#include "ObjectPalette.hpp"
 #include "CreatureTooltips.hpp"
+#include "PlaceableTooltips.hpp"
 #include "wx/ModelCanvas.hpp"
 #include <core/ObjectVisualState.hpp>
 #include <wx/button.h>
@@ -28,12 +31,9 @@ template<class T> const T* field(const neogff::GffStruct& root,const std::string
 template<class T> auto number(const neogff::GffStruct& root,const std::string& name,decltype(T{}.value) initial=0) {
     const auto* value=field<T>(root,name);return value?value->value:initial;
 }
-int englishId(const neogff::GffLocalizedStringField* value) {
-    int id=0;if(value)for(const auto& text:value->substrings)if(text.stringid==0||text.stringid==1)id=text.stringid;return id;
-}
 }
 
-ObjectEditor::ObjectEditor(wxWindow* parent,std::uint16_t type,Edit edit,Mutate mutate):BlueprintControls(parent,wxID_ANY),edit_(std::move(edit)),type_(type),previewTimer_(this) {
+ObjectEditor::ObjectEditor(wxWindow* parent,std::uint16_t type,Edit edit,Mutate mutate):BlueprintControls(parent,wxID_ANY),edit_(std::move(edit)),mutate_(mutate),type_(type),previewTimer_(this) {
     Bind(wxEVT_TIMER,[this](wxTimerEvent&){tickCreaturePreview();},previewTimer_.GetId());
     auto* box=new wxBoxSizer(wxVERTICAL);auto* split=new wxSplitterWindow(this,wxID_ANY,wxDefaultPosition,wxDefaultSize,wxSP_LIVE_UPDATE);
     auto* tabs=new wxChoicebook(split,wxID_ANY);wxScrolledWindow* pages[6];wxFlexGridSizer* layouts[6];
@@ -48,7 +48,7 @@ ObjectEditor::ObjectEditor(wxWindow* parent,std::uint16_t type,Edit edit,Mutate 
     const auto add=[&](int page,const char* name,const char* type,const char* label,Kind kind=Kind::Text,double minimum=0,double maximum=255,double initial=0,bool k2=false) {
         const auto index=rows_.size();auto* pane=pages[page];auto* layout=layouts[page];wxWindow* control;
         std::string tooltip;
-        if(type_==2027)tooltip=creatureFieldTooltip(std::string(name).substr(0,16)+(kind==Kind::LocalizedRef?"(strref)":""));
+        tooltip=(type_==2027?creatureFieldTooltip:placeableFieldTooltip)(std::string(name).substr(0,16)+(kind==Kind::LocalizedRef?"(strref)":""));
         if(kind==Kind::Number||kind==Kind::LocalizedRef)tooltip+=(tooltip.empty()?"":"\n")+std::string("Accepted range: ")+wxui::toStd(wxString::Format("%g to %g",minimum,maximum));
         if(kind==Kind::Flag) {
             layout->AddSpacer(1);auto* flag=new wxCheckBox(pane,wxID_ANY,wxui::toWx(label));control=flag;flag->Bind(wxEVT_CHECKBOX,[this,index](wxCommandEvent&){commit(index);});
@@ -76,12 +76,19 @@ ObjectEditor::ObjectEditor(wxWindow* parent,std::uint16_t type,Edit edit,Mutate 
             pane->Scroll(-1,pane->GetScrollPos(wxVERTICAL)-event.GetWheelRotation()/event.GetWheelDelta()*event.GetLinesPerAction());
         });
         control->SetToolTip(wxui::toWx(tooltip));
-        rows_.push_back({std::string(name).substr(0,16),type,label,kind,control,initial,k2,{},false,std::move(tooltip)});layout->Add(control,0,wxALL|((kind==Kind::Number||kind==Kind::LocalizedRef||kind==Kind::Flag)?int(wxALIGN_LEFT):int(wxEXPAND)),6);
+        rows_.push_back({std::string(name).substr(0,16),type,label,kind,control,initial,k2,{},false,std::move(tooltip)});
+        if(kind==Kind::LocalizedText) {
+            auto* row=new wxBoxSizer(wxHORIZONTAL);row->Add(control,1,wxEXPAND);
+            auto* tlk=new wxButton(pane,wxID_ANY,"Use TLK");row->Add(tlk,0,wxLEFT,4);
+            tlk->SetToolTip("Remove the embedded English entry so the TLK reference supplies English text. Other translations are preserved.");
+            tlk->Bind(wxEVT_BUTTON,[this,name=std::string(name)](wxCommandEvent&){try {if(applyPending()) {mutate_([&](auto& model){useBlueprintTlk(model,name);},"Use TLK for "+name);refresh(*root_);}}catch(const std::exception& e){wxui::showError(this,e);}});
+            layout->Add(row,0,wxALL|wxEXPAND,6);
+        } else layout->Add(control,0,wxALL|((kind==Kind::Number||kind==Kind::LocalizedRef||kind==Kind::Flag)?int(wxALIGN_LEFT):int(wxEXPAND)),6);
     };
     const auto loc=[&](const char* field,const char* label,int page=0) {
         add(page,field,"CExoLocString",(std::string(label)+" (English)").c_str(),Kind::LocalizedText);
-        if(type_!=2027)rows_.back().control->SetToolTip("Embedded English text. A valid TLK reference takes precedence in game. Other languages are available in View GFF.");
-        add(page,field,"CExoLocString",(std::string(label)+" TLK reference (-1 = embedded text)").c_str(),Kind::LocalizedRef,-1,4294967294.0,-1);
+        if(type_!=2027)rows_.back().control->SetToolTip("Embedded English text takes precedence over the TLK reference, even when empty. Use TLK removes only the English override. Other languages remain available in View GFF.");
+        add(page,field,"CExoLocString",(std::string(label)+" TLK reference (-1 = none)").c_str(),Kind::LocalizedRef,-1,4294967294.0,-1);
     };
     add(0,"Tag","CExoString","Tag");
     if(type_==2027) {
@@ -134,6 +141,10 @@ ObjectEditor::ObjectEditor(wxWindow* parent,std::uint16_t type,Edit edit,Mutate 
     } else {
     loc("LocName","Name");loc("Description","Description");
     add(0,"Appearance","DWORD","Appearance: placeables.2da",Kind::Choice);
+    add(0,"Faction","DWORD","Faction",Kind::Choice);
+    add(0,"BodyBag","BYTE","Loot-remains appearance",Kind::Choice);
+    add(0,"PortraitId","WORD","Portrait ID",Kind::Number,0,65535,65535);
+    add(0,"Portrait","ResRef","Custom portrait");
     add(0,"Conversation","ResRef","Conversation");
     for(const auto& item:std::vector<std::pair<const char*,const char*>>{{"Useable","Usable"},{"Static","Static"},{"Plot","Plot / invulnerable"},{"HasInventory","Has inventory"},{"PartyInteract","Party interaction"},{"DieWhenEmpty","Destroy when empty"},{"LightState","Light on"},{"Open","Open"}})
         add(0,item.first,"BYTE",item.second,Kind::Flag,0,1,std::string(item.first)=="LightState"?1:0);
@@ -146,18 +157,31 @@ ObjectEditor::ObjectEditor(wxWindow* parent,std::uint16_t type,Edit edit,Mutate 
     for(const auto& item:std::vector<std::pair<const char*,const char*>>{{"Lockable","Lockable"},{"Locked","Locked"},{"KeyRequired","Requires key"},{"AutoRemoveKey","Consume key"}})add(1,item.first,"BYTE",item.second,Kind::Flag);
     add(1,"KeyName","CExoString","Key tag");add(1,"OpenLockDC","BYTE","Open lock DC",Kind::Number);add(1,"CloseLockDC","BYTE","Close lock DC",Kind::Number);
     add(1,"OpenLockDiff","BYTE","Open lock calculation (K2)",Kind::Choice,0,255,0,true);
-    for(const auto& mode:std::vector<std::pair<unsigned,const char*>>{{0,"Difficulty + modifier"},{3,"Difficulty + level + modifier"},{4,"Base DC + difficulty adjustment"}}) {
+    for(const auto& mode:std::vector<std::pair<unsigned,const char*>>{{0,"Difficulty + modifier (0)"},{1,"Difficulty + modifier (1)"},{2,"Difficulty + modifier (2)"},{3,"Difficulty + level + modifier"},{4,"Base DC + difficulty adjustment"}}) {
         auto& row=rows_.back();static_cast<wxChoice*>(row.control)->Append(mode.second);row.values.push_back(mode.first);
     }
     add(1,"OpenLockDiffMod","CHAR","Open lock modifier (K2)",Kind::Number,-128,127,0,true);
     for(const auto& item:std::vector<std::pair<const char*,const char*>>{{"TrapFlag","Trapped"},{"TrapDetectable","Trap detectable"},{"TrapDisarmable","Trap disarmable"},{"TrapOneShot","One-shot trap"}})add(1,item.first,"BYTE",item.second,Kind::Flag);
     add(1,"TrapType","BYTE","Trap type: traps.2da",Kind::Choice,0,255,255);
     add(1,"TrapDetectDC","BYTE","Trap detection DC",Kind::Number);add(1,"DisarmDC","BYTE","Trap disarm DC",Kind::Number);
-    add(2,"HP","SHORT","Maximum hit points",Kind::Number,-32768,32767);add(2,"CurrentHP","SHORT","Current hit points",Kind::Number,-32768,32767);
-    add(2,"Min1HP","BYTE","Cannot fall below 1 HP",Kind::Flag);add(2,"NotBlastable","BYTE","Cannot be blasted open (K2)",Kind::Flag,0,1,0,true);
+    add(2,"HP","SHORT","Maximum hit points",Kind::Number,-32768,32767);add(2,"CurrentHP","SHORT","Starting hit points",Kind::Number,-32768,32767);
+    add(2,"Min1HP","BYTE","Cannot fall below 1 HP",Kind::Flag);add(2,"NotBlastable","BYTE","Disable mine placement (K2)",Kind::Flag,0,1,0,true);
     for(const auto& item:std::vector<std::pair<const char*,const char*>>{{"Hardness","Hardness"},{"Fort","Fortitude save"},{"Ref","Reflex save"},{"Will","Will save"}})add(2,item.first,"BYTE",item.second,Kind::Number);
     for(const auto* script:{"OnClosed","OnDamaged","OnDeath","OnDisarm","OnHeartbeat","OnInvDisturbed","OnLock","OnMeleeAttacked","OnOpen","OnSpellCastAt","OnUnlock","OnUserDefined","OnDialog","OnTrapTriggered","OnUsed","OnEndDialogue"})add(3,script,"ResRef",script);
     add(3,"OnFailToOpen","ResRef","OnFailToOpen (K2)",Kind::Text,0,0,0,true);
+    }
+    if(type_==2044) {
+        auto* page=new wxPanel(tabs);auto* items=new wxBoxSizer(wxVERTICAL);
+        inventory_=new ItemListView(page,false);items->Add(inventory_,1,wxALL|wxEXPAND,4);
+        auto* tools=new wxBoxSizer(wxHORIZONTAL);
+        addItem_=new wxButton(page,wxID_ANY,"Add item...");duplicateItem_=new wxButton(page,wxID_ANY,"Duplicate");removeItem_=new wxButton(page,wxID_ANY,"Remove");
+        int action=0;for(auto* button:{addItem_,duplicateItem_,removeItem_}) {tools->Add(button,0,wxALL,4);button->Bind(wxEVT_BUTTON,[this,action](wxCommandEvent&){try {if(applyPending())changeInventory(action);}catch(const std::exception& e){wxui::showError(this,e);}});++action;}
+        addItem_->SetToolTip("Add a referenced UTI to this container. Starting quantity comes from the UTI's StackSize. Enable Has inventory to make its contents available.");
+        duplicateItem_->SetToolTip("Add another copy of the selected inventory entry.");removeItem_->SetToolTip("Remove the selected entry without changing its UTI.");
+        items->Add(tools,0);itemDescription_=new wxTextCtrl(page,wxID_ANY,{},wxDefaultPosition,FromDIP(wxSize(-1,180)),wxTE_MULTILINE|wxTE_READONLY);items->Add(itemDescription_,0,wxALL|wxEXPAND,4);
+        inventory_->Bind(wxEVT_LIST_ITEM_SELECTED,[this](wxListEvent& e){selectInventory(e.GetIndex());});
+        inventory_->Bind(wxEVT_LIST_ITEM_DESELECTED,[this](wxListEvent&){selectInventory(-1);});
+        page->SetSizer(items);tabs->AddPage(page,"Inventory");
     }
     tabs->Bind(wxEVT_CHOICEBOOK_PAGE_CHANGING,[this,tabs](wxBookCtrlEvent& event){if(event.GetEventObject()==tabs&&!applyPending())event.Veto();else event.Skip();});
     for(int i=0;i<pageCount;++i)pages[i]->FitInside();
@@ -186,7 +210,7 @@ void ObjectEditor::loadChoices() {
         else if(row.field=="Race")file="racialtypes";
         else if(row.field=="DuplicatingHead") {file="heads";maximum=255;}
         else if(row.field=="MovementRate")file="creaturespeed";
-        else if(row.field=="FactionID") {file="repute";maximum=65536;}
+        else if(row.field=="FactionID"||row.field=="Faction") {file="repute";maximum=65536;}
         else if(row.field=="BodyBag")file="bodybag";
         else if(row.field=="PerceptionRange")file="ranges";
         else continue;
@@ -220,6 +244,10 @@ void ObjectEditor::open(const neogff::GffStruct& root,neomdl::ResourceResolver r
     game_=game;tables_={std::move(resolver),{}};modelName_.clear();animation_.reset();canvas_->setDocument(nullptr);document_.reset();creatureKey_.clear();creatureState_.reset();creatureAppearance_.reset();
     if(type_==2027) {animationPicker_->Clear();animationPicker_->Disable();}
     resourceErrors_.clear();loadChoices();if(lists_)lists_->setResources(tables_.resolver,game_);
+    if(inventory_) {
+        inventory_->setResources(tables_.resolver,session_?session_->installation()->tlkPath:std::filesystem::path{},game_);
+        inventoryKey_.clear();inventory_->clearItems();
+    }
     refresh(root);
 }
 
@@ -231,7 +259,8 @@ void ObjectEditor::refresh(const neogff::GffStruct& root) {
         if(row.edited||(text&&text->IsModified()))continue;
         if(row.label=="Plot / invulnerable")row.field=field<neogff::GffByteField>(root,"Invulnerable")?"Invulnerable":"Plot";
         const auto* value=root.GetFieldByLabel(row.field);row.control->Enable(!row.k2||k2);
-        if(type_==2027&&row.field=="Portrait")row.control->Enable(number<neogff::GffWordField>(root,"PortraitId",65535)>=65534);
+        if(row.field=="Portrait")row.control->Enable(number<neogff::GffWordField>(root,"PortraitId",65535)>=65534);
+        if(row.field=="TweakColor")row.control->Enable(k2&&number<neogff::GffByteField>(root,"UseTweakColor")!=0);
         if(row.kind==Kind::Flag) {
             bool checked=value?std::stoul(value->GetString())!=0:row.initial!=0;
             if(row.field=="Static"&&!value)checked=number<neogff::GffByteField>(root,"Useable")!=1;
@@ -244,7 +273,7 @@ void ObjectEditor::refresh(const neogff::GffStruct& root) {
             auto* input=static_cast<wxSpinCtrlDouble*>(row.control);
             if(row.field=="CurrentHP") {
                 const bool minimum=number<neogff::GffByteField>(root,"Min1HP")!=0;input->SetRange(minimum?1:-32768,32767);
-                input->SetToolTip(minimum?"Accepted range: 1 to 32767 while Min1HP is enabled":"Accepted range: -32768 to 32767");
+                input->SetToolTip(wxui::toWx(row.tooltip+(minimum?"\nAccepted range: 1 to 32767 while Min1HP is enabled":"\nAccepted range: -32768 to 32767")));
             }
             if(row.field=="OpenLockDC")row.control->Enable(!k2||number<neogff::GffByteField>(root,"OpenLockDiff")==4);
             if(row.field=="OpenLockDiffMod")row.control->Enable(k2&&number<neogff::GffByteField>(root,"OpenLockDiff")!=4);
@@ -257,7 +286,6 @@ void ObjectEditor::refresh(const neogff::GffStruct& root) {
             unsigned current=value?unsigned(std::stoul(value->GetString())):unsigned(row.initial);
             if(row.field=="Gender")current=std::min(current,4u);
             if(row.field=="MovementRate"&&!value)current=number<neogff::GffIntField>(root,"WalkRate",0);
-            if(row.field=="OpenLockDiff")row.values[0]=current!=3&&current!=4?current:0;
             const auto found=std::find(row.values.begin(),row.values.end(),current);
             static_cast<wxChoice*>(row.control)->SetSelection(found==row.values.end()?wxNOT_FOUND:int(found-row.values.begin()));
             row.control->SetToolTip(wxui::toWx(row.tooltip+(row.tooltip.empty()?"":"\n")+"Stored value: "+std::to_string(current)));
@@ -274,17 +302,63 @@ void ObjectEditor::refresh(const neogff::GffStruct& root) {
             static_cast<wxColourPickerCtrl*>(row.control)->SetColour(wxColour(color&255u,(color>>8u)&255u,(color>>16u)&255u));
         } else {
             std::string text;
-            if(row.kind==Kind::LocalizedText) {const auto* loc=field<neogff::GffLocalizedStringField>(root,row.field);if(loc)text=neogff::decodeGffText(loc->GetStringById(englishId(loc)),englishId(loc)/2);}
+            if(row.kind==Kind::LocalizedText) {const auto* loc=field<neogff::GffLocalizedStringField>(root,row.field);if(loc)text=neogff::decodeGffText(loc->GetStringById(0),0);}
             else if(value)text=neogff::decodeGffText(value->GetString());
             auto* input=static_cast<wxTextCtrl*>(row.control);input->ChangeValue(wxui::toWx(text));input->DiscardEdits();
         }
         row.edited=false;
     }
     if(lists_)lists_->refresh(root);
+    if(inventory_)refreshInventory();
     try {if(type_==2027)updateCreaturePreview();else updatePreview();}catch(const std::exception& e){canvas_->setDocument(nullptr);document_.reset();creatureState_.reset();creatureAppearance_.reset();modelName_.clear();animation_.reset();if(type_==2027) {animationPicker_->Clear();animationPicker_->Disable();}previewStatus_="Preview: "+std::string(e.what());}
     const bool hidden=type_==2027&&document_&&game_==neomdl::model::GameVersion::Kotor2&&number<neogff::GffByteField>(root,"WillNotRender")&&!creatureRequested_&&!loading_.valid();
     status_->SetLabel(wxui::toWx(resourceErrors_+(hidden?"Preview hidden by WillNotRender.":previewStatus_)));status_->Wrap(std::max(FromDIP(300),GetClientSize().x-FromDIP(12)));
     Layout();
+}
+
+void ObjectEditor::refreshInventory() {
+    const auto* items=field<neogff::GffList>(*root_,"ItemList");std::vector<std::string> names;
+    if(items)for(const auto& item:items->allStructs()) {
+        const auto* reference=field<neogff::GffResRefField>(*item,"InventoryRes");names.push_back(reference?reference->GetString():"");
+    }
+    addItem_->Enable(bool(session_));
+    if(names!=inventoryKey_||inventory_->GetItemCount()!=long(names.size())) {
+        const auto selected=inventory_->GetNextItem(-1,wxLIST_NEXT_ALL,wxLIST_STATE_SELECTED);
+        inventory_->clearItems();inventoryKey_=names;
+        for(const auto& name:names)inventory_->appendItem(name);
+        if(selected>=0&&selected<long(names.size()))inventory_->SetItemState(selected,wxLIST_STATE_SELECTED,wxLIST_STATE_SELECTED);
+    }
+    selectInventory(inventory_->GetNextItem(-1,wxLIST_NEXT_ALL,wxLIST_STATE_SELECTED));
+}
+void ObjectEditor::selectInventory(long index) {
+    duplicateItem_->Enable(index>=0);removeItem_->Enable(index>=0);
+    itemDescription_->ChangeValue(index<0?wxString{}:wxui::toWx(inventory_->itemDetails(inventoryKey_.at(std::size_t(index)))));
+}
+void ObjectEditor::changeInventory(int action) {
+    auto selected=inventory_->GetNextItem(-1,wxLIST_NEXT_ALL,wxLIST_STATE_SELECTED);std::string name;
+    if(action==0) {
+        wxDialog dialog(this,wxID_ANY,"Add container item",wxDefaultPosition,FromDIP(wxSize(960,640)),wxDEFAULT_DIALOG_STYLE|wxRESIZE_BORDER);
+        auto* box=new wxBoxSizer(wxVERTICAL);auto* picker=new ObjectPalette(&dialog,true);picker->setResources(session_,catalog_,directory_);
+        box->Add(picker,1,wxALL|wxEXPAND,6);box->Add(dialog.CreateButtonSizer(wxOK|wxCANCEL),0,wxALL|wxALIGN_RIGHT,6);dialog.SetSizer(box);
+        auto* ok=static_cast<wxButton*>(dialog.FindWindow(wxID_OK));ok->SetLabel("Add item");ok->Disable();
+        picker->Bind(EVT_BLUEPRINT_SELECTION_CHANGED,[picker,ok](wxCommandEvent&){ok->Enable(picker->selectedType()==2025);});
+        if(dialog.ShowModal()!=wxID_OK)return;
+        const auto filename=picker->selectedBlueprint().fileName;name=neomdl::resourceKey(filename.substr(0,filename.rfind('.')));
+        if(!tables_.resolver(name,2025))throw std::runtime_error("The selected UTI is outside this document's resources. Add it to the mod or choose an item available to this module first.");
+    }
+    mutate_([&](neogff::GffModel& model) {
+        if(!model.gff().GetFieldByLabel("ItemList"))model.addField("","ItemList","List");
+        auto& items=static_cast<neogff::GffList&>(*model.gff().GetFieldByLabel("ItemList"));
+        if(action==2)items.DeleteStruct(unsigned(selected));
+        else {
+            auto item=action==1?items.GetStruct(std::size_t(selected))->Clone():std::make_unique<neogff::GffStruct>();
+            if(action==0)static_cast<neogff::GffStruct&>(*item).AddField(std::make_unique<neogff::GffResRefField>("InventoryRes",name));
+            items.AddStruct(std::unique_ptr<neogff::GffStruct>(static_cast<neogff::GffStruct*>(item.release())));selected=long(items.count())-1;
+        }
+        model.gff().dirty(true);
+    },action==0?"Add container item":action==1?"Duplicate container item":"Remove container item");
+    refreshInventory();
+    if(selected>=0&&selected<inventory_->GetItemCount()) {inventory_->SetItemState(selected,wxLIST_STATE_SELECTED,wxLIST_STATE_SELECTED);inventory_->EnsureVisible(selected);}
 }
 
 bool ObjectEditor::commit(std::size_t index) {
@@ -299,7 +373,7 @@ bool ObjectEditor::commit(std::size_t index) {
             const auto original=number<neogff::GffUInt32Field>(*root_,row.field);
             value=std::to_string((original&0xff000000u)|unsigned(color.Red())|(unsigned(color.Green())<<8u)|(unsigned(color.Blue())<<16u));
         } else {auto* input=static_cast<wxTextCtrl*>(row.control);value=wxui::toStd(input->GetValue());}
-        if(row.kind==Kind::LocalizedText)path+="(lang"+std::to_string(englishId(field<neogff::GffLocalizedStringField>(*root_,row.field)))+")";
+        if(row.kind==Kind::LocalizedText)path+="(lang0)";
         if(row.kind==Kind::LocalizedRef)path+="(strref)";
         edit_(path,row.type,value,row.label);
         row.edited=false;
@@ -449,14 +523,36 @@ void ObjectEditor::clear() {
     if(previewCancel_)previewCancel_->store(true);
     creatureRequested_=false;canvas_->setLoading(false);
     if(lists_)lists_->clear();
+    if(inventory_) {inventory_->clearItems();inventoryKey_.clear();itemDescription_->Clear();}
     for(auto& row:rows_) {row.edited=false;if(auto* text=dynamic_cast<wxTextCtrl*>(row.control))text->DiscardEdits();}
     Enable(false);root_=nullptr;canvas_->setDocument(nullptr);document_.reset();modelName_.clear();animation_.reset();creatureKey_.clear();creatureState_.reset();creatureAppearance_.reset();
     if(type_==2027) {animationPicker_->Clear();animationPicker_->Disable();}
 }
 std::vector<std::filesystem::path> ObjectEditor::openPaths() const {return document_?document_->openPaths():std::vector<std::filesystem::path>{};}
 
+void useBlueprintTlk(neogff::GffModel& model,const std::string& name) {
+    auto* field=model.gff().GetFieldByLabel(name);const bool inherited=!field&&name=="DescIdentified";
+    if(inherited)field=model.gff().GetFieldByLabel("Description");
+    if(!field)return;
+    const auto& current=dynamic_cast<const neogff::GffLocalizedStringField&>(*field);
+    if(std::none_of(current.substrings.begin(),current.substrings.end(),[](const auto& text){return text.stringid==0;}))return;
+    if(inherited) {
+        auto copy=field->Clone();copy->SetLabel(name);model.gff().root()->AddField(std::move(copy));
+    }
+    auto& value=dynamic_cast<neogff::GffLocalizedStringField&>(*model.gff().GetFieldByLabel(name));
+    for(int i=int(value.substrings.size())-1;i>=0;--i)if(value.substrings[std::size_t(i)].stringid==0)value.DeleteString(i);
+    model.gff().dirty(true);
+}
+
 void editBlueprintField(neogff::GffModel& model,const std::string& path,const std::string& type,const std::string& value) {
     const auto name=path.substr(0,path.find('('));
+    const auto slash=name.find_last_of('\\');const auto leaf=name.substr(slash==std::string::npos?0:slash+1);
+    const auto parent=slash==std::string::npos?std::string{}:name.substr(0,slash);
+    if(!model.gff().GetFieldByLabel(name)&&leaf=="DescIdentified") {
+        if(const auto* inherited=model.gff().GetFieldByLabel(parent.empty()?"Description":parent+"\\Description")) {
+            auto copy=inherited->Clone();copy->SetLabel(leaf);model.gff().AddField(std::move(copy),parent);
+        }
+    }
     if(!model.gff().GetFieldByLabel(name)) {
         const auto slash=name.find_last_of('\\');model.addField(slash==std::string::npos?std::string{}:name.substr(0,slash),slash==std::string::npos?name:name.substr(slash+1),type);
     }

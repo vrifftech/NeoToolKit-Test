@@ -33,7 +33,7 @@ std::vector<TemplateField> templateFields(std::uint16_t type,bool instanceOverri
         add("Locks","KeyName","CExoString","Key tag","Tag of the key item accepted by the door. Enter an item tag, not a UTI resource name.","",K::Text,false);
         add("Locks","OpenLockDC","BYTE","Unlock DC","Security difficulty for unlocking this door. In K2, this is used in fixed-DC mode and is still adjusted by the game's difficulty setting.","0",K::Number,false);
         add("Locks","CloseLockDC","BYTE","Lock DC","Security difficulty for the action that locks an unlocked door. The locking action treats values below 1 as 1. Scripts can also read this value.","0",K::Number,false);
-        add("Locks","OpenLockDiff","BYTE","Lock difficulty mode (K2)","Select K2's level-based lock calculation or fixed-DC mode. Modes 0 to 3 use the level-based calculation; mode 4 uses Unlock DC. Game difficulty also affects the result.","1",K::Choice,true).choices={{0,"Very easy"},{1,"Easy"},{2,"Normal"},{3,"Hard"},{4,"Fixed DC"}};
+        add("Locks","OpenLockDiff","BYTE","Lock difficulty mode (K2)","Modes 0, 1 and 2 use 21 + Lock modifier + game difficulty adjustment. Mode 3 also adds the player's level at spawn + 7. Mode 4 uses Unlock DC + game difficulty adjustment. The desktop game's integer division makes modes 0 through 2 equivalent.","1",K::Choice,true).choices={{0,"Difficulty + modifier (0)"},{1,"Difficulty + modifier (1)"},{2,"Difficulty + modifier (2)"},{3,"Difficulty + level + modifier"},{4,"Fixed DC + difficulty"}};
         add("Locks","OpenLockDiffMod","CHAR","Lock modifier (K2)","Signed adjustment to K2's level-based unlock difficulty. It is not applied in fixed-DC mode.","0",K::Number,true);
         add("Durability","NotBlastable","BYTE","Disable mine placement (K2)","Remove the door's mine-placement actions from the Demolitions interface. Plot and hit-point settings control damage protection.","0",K::Flag,true);
         add("Durability","HP","SHORT","Maximum hit points","Base maximum hit points of the door.","1",K::Number,false);
@@ -145,10 +145,14 @@ std::vector<TemplateField> templateFields(std::uint16_t type,bool instanceOverri
         add("Map note","MapNoteEnabled","BYTE","Initially visible","Enable this waypoint's map note when the area loads. Requires Has map note; scripts can change visibility during play.","0",K::Flag,false);
         loc("Map note","MapNote","Map note","Localized text displayed for this waypoint's map marker.");
     }
+    if(type==2044&&instanceOverrides) {
+        add("Appearance","UseTweakColor","BYTE","Use tint (K2)","Apply the placed object's tint instead of the template's tint.","0",K::Flag,true);
+        add("Appearance","TweakColor","DWORD","Tint color (K2)","Tint applied to this placed object's model illumination.","0",K::Color,true);
+    }
     if(instanceOverrides) {
         fields.erase(std::remove_if(fields.begin(),fields.end(),[&](const auto& f) {
             return f.name!="LinkedToModule"&&f.name!="LinkedTo"&&f.name!="LinkedToFlags"&&f.name!="TransitionDestin"&&
-                !(type==2042&&(f.name=="Tag"||f.name=="UseTweakColor"||f.name=="TweakColor"));
+                !((type==2042&&f.name=="Tag")||((type==2042||type==2044)&&(f.name=="UseTweakColor"||f.name=="TweakColor")));
         }),fields.end());
         for(auto& f:fields) {
             if(f.name=="Tag") {f.k2=true;f.tooltip="Tag of this placed door. If absent from the GIT, the game uses the blueprint's tag.";}
@@ -156,8 +160,8 @@ std::vector<TemplateField> templateFields(std::uint16_t type,bool instanceOverri
             if(f.name=="LinkedTo")f.tooltip=type==2042?"Destination door or waypoint tag for this placed door.":"Destination tag for this placed trigger. Direct cross-module transitions use a waypoint tag.";
             if(f.name=="LinkedToFlags"&&type==2042)f.tooltip="Link type for this placed door: 0 is unlinked, 1 links to a door, and 2 links to a waypoint.";
             if(f.name=="TransitionDestin"&&f.kind==K::LocalizedText)f.tooltip="English label shown at this transition. An embedded entry takes precedence over the TLK reference, including when empty. If the entire field is absent from the GIT, the blueprint supplies it.";
-            if(f.name=="UseTweakColor")f.tooltip="Apply this placed door's tint color to its model illumination. This setting overrides the blueprint.";
-            if(f.name=="TweakColor")f.tooltip="Tint color for this placed door when Use tint is enabled. This color overrides the blueprint.";
+            if(f.name=="UseTweakColor")f.tooltip="Apply this placed object's tint color to its model illumination. This setting overrides the blueprint.";
+            if(f.name=="TweakColor")f.tooltip="Tint color for this placed object when Use tint is enabled. This color overrides the blueprint.";
         }
     }
     return fields;

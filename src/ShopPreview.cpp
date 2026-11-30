@@ -56,7 +56,7 @@ void ShopPreview::setStore(const GffStruct& store,const neomdl::ResourceResolver
     neomdl::ResourceLoadScope loading(neomdl::resourceLoadJob());
     resolver_=resolver;items_.clear();selection_=selected;
     if(!loaded())return;
-    markUp_=integer(store,"MarkUp");
+    markUp_=integer(store,"MarkUp");buyPage_=(byte(store,"BuySellFlag",3)&1u)!=0;
     std::map<std::string,ItemData> templates;std::vector<Item> pending;
     if(const auto* list=field<GffList>(store,"ItemList"))for(std::size_t i=0;i<list->count();++i) {
         const auto& record=*list->GetStruct(i);const auto name=neomdl::resourceKey(string(record,"InventoryRes"));
@@ -105,6 +105,7 @@ void ShopPreview::text(wxGraphicsContext& dc,const GffStruct& style,const std::s
 }
 void ShopPreview::paint(wxPaintEvent&) {
     wxAutoBufferedPaintDC paint(this);paint.SetBackground(wxBrush(wxColour(14,16,20)));paint.Clear();hits_.clear();if(!loaded())return;
+    if(!buyPage_) {paint.SetTextForeground(*wxWHITE);paint.DrawLabel("This merchant has no player buy page enabled.",GetClientRect(),wxALIGN_CENTER);return;}
     try {
         std::unique_ptr<wxGraphicsContext> dc(wxGraphicsContext::Create(paint));const auto root=renderer_.layoutExtent(extent(*layout_.root()));renderer_.setViewport(root);const auto size=GetClientSize();scale_=std::min(size.x/root.m_width,size.y/root.m_height);offsetX_=(size.x-root.m_width*scale_)/2;offsetY_=(size.y-root.m_height*scale_)/2;dc->Translate(offsetX_,offsetY_);dc->Scale(scale_,scale_);dc->BeginLayer(std::clamp(number(*layout_.root(),"ALPHA",1),0.0,1.0));
         if(field<GffStruct>(*layout_.root(),"BORDER"))border(*dc,*layout_.root(),"BORDER",{0,0,root.m_width,root.m_height});

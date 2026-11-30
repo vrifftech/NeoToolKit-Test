@@ -1,6 +1,7 @@
 #include <gff/GffText.hpp>
 #include "BlueprintEditor.hpp"
 #include "ItemListView.hpp"
+#include "ItemProperties.hpp"
 #include "NeoWxUi.hpp"
 #include <wx/button.h>
 #include <wx/checkbox.h>
@@ -52,6 +53,7 @@ BlueprintPanel::BlueprintPanel(wxWindow* parent,Actions actions)
     details_=new wxScrolledWindow(split);details_->SetScrollRate(0,FromDIP(12));auto* detailsBox=new wxBoxSizer(wxVERTICAL);details_->SetSizer(detailsBox);
     details_->Bind(wxEVT_SIZE,[this](wxSizeEvent& event){details_->SetVirtualSize(details_->GetClientSize());details_->Layout();details_->FitInside();event.Skip();});
     properties_=new wxPanel(details_);detailsBox->Add(properties_,0,wxEXPAND);
+    itemProperties_=new ItemProperties(details_,actions_.mutate,[this]{return applyPending();});detailsBox->Add(itemProperties_,0,wxEXPAND);
     stockPage_=new wxPanel(details_);auto* stocks=new wxBoxSizer(wxVERTICAL);
     auto* stockTitle=new wxStaticText(stockPage_,wxID_ANY,"Shop inventory");stockTitle->SetFont(stockTitle->GetFont().Bold());stocks->Add(stockTitle,0,wxALL,6);
     stockTitle->SetToolTip("Starting stock loads each row's UTI, including its initial stack size. Duplicate stock adds another copy. Trading changes the merchant's live inventory, saved in the area's GIT. Infinite belongs to this store entry.");
@@ -69,6 +71,8 @@ BlueprintPanel::BlueprintPanel(wxWindow* parent,Actions actions)
     itemFields_->Bind(wxEVT_BUTTON,[this](wxCommandEvent&){try {const auto i=stock_->GetNextItem(-1,wxLIST_NEXT_ALL,wxLIST_STATE_SELECTED);actions_.itemFields(inventory(*root_)->GetStruct(std::size_t(i))->GetFieldByLabel("InventoryRes")->GetString(),2025);}catch(const std::exception& e){wxui::showError(this,e);}});
     previews_=new wxPanel(split);auto* previewsBox=new wxBoxSizer(wxVERTICAL);previews_->SetSizer(previewsBox);
     previewPage_=new wxPanel(previews_);auto* previewBox=new wxBoxSizer(wxVERTICAL);
+    auto* buyTitle=new wxStaticText(previewPage_,wxID_ANY,"Player buy-page preview");previewBox->Add(buyTitle,0,wxALL,4);
+    buyTitle->SetToolTip("Preview the player buying from this merchant. Sell markdown applies to items sold by the player, which this preview does not simulate.");
     preview_=new ShopPreview(previewPage_,[this](std::size_t i){stock_->SetItemState(long(i),wxLIST_STATE_SELECTED,wxLIST_STATE_SELECTED);stock_->EnsureVisible(long(i));});previewBox->Add(preview_,1,wxEXPAND|wxALL,4);
     auto* state=new wxWrapSizer(wxHORIZONTAL,wxREMOVE_LEADING_SPACES);
     const auto stateValue=[&](const char* label,int minimum){auto* group=new wxBoxSizer(wxHORIZONTAL);group->Add(new wxStaticText(previewPage_,wxID_ANY,label),0,wxALIGN_CENTER_VERTICAL|wxRIGHT,4);auto* value=new wxSpinCtrl(previewPage_,wxID_ANY,"0",wxDefaultPosition,FromDIP(wxSize(105,-1)),wxSP_ARROW_KEYS,minimum,std::numeric_limits<int>::max(),0);group->Add(value);state->Add(group,0,wxALL,4);return value;};
@@ -104,12 +108,19 @@ void BlueprintPanel::buildProperties(std::uint16_t type) {
             else if(grid) {
                 const bool number=kind==Kind::LocalizedRef||fieldType=="INT"||fieldType=="BYTE"||fieldType=="WORD"||fieldType=="DWORD";
                 if(kind!=Kind::StoreMode)control->SetMinSize(FromDIP(wxSize(number?100:180,-1)));
-                grid->Add(control,0,kind==Kind::LocalizedText?wxEXPAND:0);
+                if(kind==Kind::LocalizedText) {
+                    auto* row=new wxBoxSizer(wxHORIZONTAL);row->Add(control,1,wxEXPAND);
+                    auto* tlk=new wxButton(properties_,wxID_ANY,"Use TLK");row->Add(tlk,0,wxLEFT,4);
+                    tlk->SetToolTip("Remove only the embedded English override. The TLK reference and other translations are preserved.");
+                    tlk->Bind(wxEVT_BUTTON,[this,field](wxCommandEvent&){try {if(applyPending()) {actions_.mutate([&](auto& model){useBlueprintTlk(model,field);},"Use TLK for "+field);refresh(*root_,resolver_); }}catch(const std::exception& e){wxui::showError(this,e);}});
+                    grid->Add(row,0,wxEXPAND);
+                } else grid->Add(control,0);
             } else box->Add(control,0,wxEXPAND|wxALL,5);
         }
         rows_.push_back({std::move(field),std::move(label),kind,control,std::move(fieldType),std::move(defaultValue),caption});
         if(rows_.back().field=="MarkUp"||rows_.back().field=="MarkDown")control->SetToolTip("Percentage of item cost: 100 means the item cost before trading modifiers.");
-        if(kind==Kind::LocalizedRef)control->SetToolTip("dialog.tlk string reference; -1 means no reference.");
+        if(kind==Kind::LocalizedRef)control->SetToolTip("String number in dialog.tlk, used when the requested language has no embedded entry. -1 means no TLK reference.");
+        if(kind==Kind::LocalizedText)control->SetToolTip("Embedded English text takes precedence over the TLK reference, even when empty. Use TLK removes only the English override.");
         if(rows_.back().field=="Plot"&&(type==2042))control->SetToolTip("Invulnerable takes precedence over Plot when both fields exist. Static objects are always treated as plot.");
     };
     const auto loc=[&](const std::string& field,const std::string& label){const auto* fieldType=(type==2051||type==2025)?"CExoLocString":"";add(field,label+((type==2051||type==2025)?" (English)":" — embedded English"),Kind::LocalizedText,fieldType);add(field,label+((type==2051||type==2025)?" StrRef":" — TLK reference (-1 = none)"),Kind::LocalizedRef,fieldType);};
@@ -130,7 +141,8 @@ void BlueprintPanel::buildProperties(std::uint16_t type) {
     if(type==2051) {
         add("BuySellFlag","Shop pages",Kind::StoreMode,"BYTE");
         prices=new wxWrapSizer(wxHORIZONTAL,wxREMOVE_LEADING_SPACES);box->Add(prices,0,wxEXPAND|wxLEFT|wxRIGHT|wxBOTTOM,6);
-        add("MarkUp","Buy markup (%)",Kind::Value,"INT","0");add("MarkDown","Sell markdown (%)",Kind::Value,"INT","0");prices=nullptr;
+        add("MarkUp","Buy markup (%)",Kind::Value,"INT","0");add("MarkDown","Sell markdown (%)",Kind::Value,"INT","0");
+        rows_.back().control->SetToolTip("Percentage of item value paid when the player sells to the merchant. The buy-page preview does not simulate player sales.");prices=nullptr;
         grid=new wxFlexGridSizer(2,FromDIP(6),FromDIP(8));grid->AddGrowableCol(1);box->Add(grid,0,wxEXPAND|wxLEFT|wxRIGHT|wxBOTTOM,6);
     }
     if(type==2025) {
@@ -147,10 +159,6 @@ void BlueprintPanel::buildProperties(std::uint16_t type) {
         rows_.back().control->SetToolTip("Each set bit enables properties requiring that upgrade row. Zero means none installed.");
         if(game_==neomdl::model::GameVersion::Kotor2) {
             add("UpgradeLevel","Upgrade compatibility level",Kind::Value,"BYTE","0");
-            for(unsigned i=0;i<6;++i) {
-                add("UpgradeSlot"+std::to_string(i),"Installed upgrade slot "+std::to_string(i),Kind::Value,"INT","-1");
-                rows_.back().control->SetToolTip("Installed component row in upgrade.2da; -1 means empty. Slot assignments depend on the item type.");
-            }
         }
         loc("DescIdentified","Description");
         add("Plot","Plot",Kind::Flag,"BYTE","0");add("Dropable","Droppable",Kind::Flag,"BYTE","0");
@@ -179,6 +187,8 @@ void BlueprintPanel::open(std::uint16_t type,neomdl::model::GameVersion game,con
         }
         object_->setResourceContext(session_,catalog_,directory_);object_->Show();object_->Enable();object_->open(root,resolver,game);
     } else if(object_) {object_->clear();object_->Hide();}
+    itemProperties_->Show(type==2025);
+    if(type==2025)itemProperties_->setResources(resolver,session_?session_->installation()->tlkPath:std::filesystem::path{},game);
     const bool store=type==2051,item=type==2025;stockPage_->Show(store);previewPage_->Show(store);itemPreview_->Show(item);
     if(store)stock_->setResources(resolver,session_?neoshared::game::findExistingPathCaseInsensitive(session_->installation()->installPath/"dialog.tlk"):std::filesystem::path{},game);
     if(!store&&!item&&split_->IsSplit())split_->Unsplit(previews_);
@@ -224,7 +234,7 @@ void BlueprintPanel::refresh(const neogff::GffStruct& root,neomdl::ResourceResol
     if(selected>=0&&selected<stock_->GetItemCount())stock_->SetItemState(selected,wxLIST_STATE_SELECTED,wxLIST_STATE_SELECTED);
     selectStock(selected<stock_->GetItemCount()?int(selected):-1);
     if(type_==2051)try {preview_->setStore(root,resolver_,int(selected));}catch(const std::exception& e){preview_->clear();previewStatus_->SetLabel(wxui::toWx(e.what()));previewStatus_->Show();previewPage_->Layout();}
-    if(type_==2025) {properties_->Layout();details_->Layout();details_->FitInside();itemPreview_->refreshItem();}
+    if(type_==2025) {itemProperties_->refresh(root);properties_->Layout();details_->Layout();details_->FitInside();itemPreview_->refreshItem();}
 }
 bool BlueprintPanel::commit(std::size_t index) {
     try {
@@ -268,7 +278,7 @@ bool BlueprintPanel::applyPending() {
         if(text->IsModified()&&!commit(i))return false;
     return true;
 }
-void BlueprintPanel::clear() {for(auto& row:rows_)if(auto* text=dynamic_cast<wxTextCtrl*>(row.control))text->DiscardEdits();root_=nullptr;preview_->clear();itemPreview_->clear();if(object_)object_->clear();Hide();}
+void BlueprintPanel::clear() {for(auto& row:rows_)if(auto* text=dynamic_cast<wxTextCtrl*>(row.control))text->DiscardEdits();root_=nullptr;itemProperties_->clear();preview_->clear();itemPreview_->clear();if(object_)object_->clear();Hide();}
 void BlueprintPanel::setSaveLabel(const std::string& label) {save_->SetLabel(wxui::toWx(label));}
 void BlueprintPanel::setHistory(bool undo,bool redo) {undo_->Enable(undo);redo_->Enable(redo);}
 void BlueprintPanel::selectInventory(std::size_t index) {stock_->SetItemState(long(index),wxLIST_STATE_SELECTED,wxLIST_STATE_SELECTED);stock_->EnsureVisible(long(index));}

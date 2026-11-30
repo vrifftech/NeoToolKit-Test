@@ -907,11 +907,11 @@ private:
         if(selected) {
             const auto& p=placements_[objects_->GetSelection()];const auto& root=*resources_.at(identityKeys_.at(p.identity)).model->gff().root();
             const auto* use=dynamic_cast<const neogff::GffByteField*>(root.GetFieldByLabel("UseTemplates"));
-            instanceOverrides=use&&use->value&&(p.list=="Door List"||p.list=="TriggerList");
+            instanceOverrides=use&&use->value&&(p.list=="Door List"||p.list=="TriggerList"||(p.list=="Placeable List"&&game_==neomdl::model::GameVersion::Kotor2));
             blueprint=std::any_of(kObjectKinds.begin(),kObjectKinds.end(),[&](const auto& kind){return p.list==kind.list&&((use&&use->value)||kind.type==2058||kind.type==2040||kind.type==2042||kind.type==2032||kind.type==2035);});
         }
         enableModuleCommand(ID_InstanceOverrides,instanceOverrides&&!busy);FindWindow(ID_InstanceOverrides)->Enable(instanceOverrides&&!busy);
-        FindWindow(ID_InstanceOverrides)->SetToolTip("Edit this placed door or trigger's destination, and K2 door tag and tint. These GIT settings override the blueprint.");
+        FindWindow(ID_InstanceOverrides)->SetToolTip("Edit placed transition destinations, K2 door tags, and K2 door/placeable tint. These GIT settings override the blueprint.");
         enableModuleCommand(ID_EditBlueprint,blueprint&&!busy);FindWindow(ID_EditBlueprint)->Enable(blueprint&&!busy);
         FindWindow(ID_EditBlueprint)->SetToolTip("Open the specialized properties for this object. Waypoints and inline objects edit this GIT instance; template-backed objects edit their blueprint.");
         enableModuleCommand(ID_RedrawTrigger,trigger);FindWindow(ID_RedrawTrigger)->Enable(trigger);
@@ -1155,7 +1155,7 @@ void ModuleEditor::editBlueprint() {
             rememberSelection();auto& resource=resources_.at(blueprintKey_);
             if(blueprintPath_.empty())change(*resource.model);
             else {
-                neogff::GffModel copy;copy.newFile(blueprintType(blueprintType_).signature);
+                neogff::GffModel copy;copy.newFile(blueprintType_==2025?"UTI":blueprintType_==2051?"UTM":blueprintType(blueprintType_).signature);
                 auto& target=blueprintRoot();copy.gff().root()->allFields().clear();
                 for(const auto& field:target.allFields())copy.gff().root()->AddField(field->Clone());
                 change(copy);target.allFields()=std::move(copy.gff().root()->allFields());resource.model->gff().dirty(true);
@@ -1189,7 +1189,7 @@ void ModuleEditor::editBlueprint() {
 void ModuleEditor::editInstanceOverrides() {
     if(blueprintEditor_&&!blueprintEditor_->applyPending())return;
     const auto p=placements_.at(objects_->GetSelection());auto& resource=resources_.at(identityKeys_.at(p.identity));
-    const auto type=std::uint16_t(p.list=="Door List"?2042:2032);
+    const auto type=std::uint16_t(p.list=="Door List"?2042:p.list=="Placeable List"?2044:2032);
     const auto& record=static_cast<const neogff::GffStruct&>(*resource.model->gff().GetFieldByLabel(p.path));
     auto resolver=moduleResources();const auto name=record.GetFieldByLabel("TemplateResRef")->GetString();
     auto source=resolver(name,type);if(!source)throw std::runtime_error("Missing blueprint: "+name);
@@ -1210,7 +1210,16 @@ void ModuleEditor::editInstanceOverrides() {
         setField(target,view.gff().root()->GetFieldByLabel(field)->Clone());resource.model->gff().dirty(true);stage(resource);
         fields_->activateResource(resource.source.identity);fields_->refreshActiveDocument();fields_->selectField(p.path+"\\"+field);
         recordEdit("Edit instance "+label);rebuildObjects();requestPreview();
-    },{},true);
+    },[&](const auto& change,const auto& label) {
+        // Only copy fields actually changed by the operation, leaving inherited
+        // display values unmaterialized in the placed record.
+        const auto bytes=[](const neogff::GffField& field) {neogff::GffModel one;one.newFile("GFF");one.gff().root()->AddField(field.Clone());return one.gff().SaveBytes();};
+        std::map<std::string,std::vector<std::uint8_t>> before;
+        for(const auto& field:view.gff().root()->allFields())before.emplace(field->GetLabel(),bytes(*field));
+        change(view);rememberSelection();auto& target=static_cast<neogff::GffStruct&>(*resource.model->gff().GetFieldByLabel(p.path));
+        for(const auto& field:view.gff().root()->allFields())if(!before.count(field->GetLabel())||before.at(field->GetLabel())!=bytes(*field))setField(target,field->Clone());
+        resource.model->gff().dirty(true);stage(resource);fields_->activateResource(resource.source.identity);fields_->refreshActiveDocument();recordEdit(label);rebuildObjects();requestPreview();
+    },true);
     editor->setResourceContext(session_,catalog_,localDirectory_);editor->open(*view.gff().root(),resolver,game_);
     box->Add(editor,1,wxEXPAND|wxALL,6);box->Add(dialog.CreateButtonSizer(wxCLOSE),0,wxALL|wxALIGN_RIGHT,8);dialog.SetSizer(box);dialog.SetEscapeId(wxID_CLOSE);
     dialog.Bind(wxEVT_BUTTON,[&](wxCommandEvent&){if(editor->applyPending())dialog.EndModal(wxID_CLOSE);},wxID_CLOSE);
