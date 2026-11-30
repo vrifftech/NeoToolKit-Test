@@ -52,7 +52,7 @@ void stripAccelerators(wxMenu& menu) {
 }
 constexpr const char* kEditorPageTitles[kEditorCount]={
     "2DA tables","Soundsets","Talk tables","GFF resources",
-    "Dialogues","Journals","Models","Textures","Archives","Live Module Editor","GUI layouts","Items","Placeables","Creatures","Merchants"
+    "Dialogues","Journals","Models","Textures","Archives","Live Module Editor","GUI layouts","Items","Placeables","Creatures","Merchants","Doors","Encounters","Sounds","Triggers","Waypoints"
 };
 std::string resourceExtension(const neoshared::ResourceDocument& resource) {
     return editorExtensionForPath(neoshared::pathFromUtf8(resource.fileName));
@@ -70,7 +70,7 @@ void normalizeResourceTypeForEditor(neoshared::ResourceDocument& resource) {
     }
 }
 }
-std::array<neomodules::Panel*,kEditorCount> WorkspaceFrame::panels() const {return {tables_,soundsets_,talkTables_,structured_,dialogues_,journals_,models_,textures_,archives_,modules_,guis_,items_,placeables_,creatures_,stores_};}
+std::array<neomodules::Panel*,kEditorCount> WorkspaceFrame::panels() const {return {tables_,soundsets_,talkTables_,structured_,dialogues_,journals_,models_,textures_,archives_,modules_,guis_,items_,placeables_,creatures_,stores_,doors_,encounters_,sounds_,triggers_,waypoints_};}
 WorkspaceFrame::WorkspaceFrame():wxFrame(nullptr,wxID_ANY,"NeoToolKit Test - Game Explorer") {
     static_assert(neomodules::kPanelApiVersion >= 4, "Update NeoShared: owned resource resolver snapshots required");
     editors_=new wxNotebook(this,wxID_ANY,wxDefaultPosition,wxDefaultSize,wxNB_LEFT|wxNB_MULTILINE);
@@ -321,6 +321,11 @@ void WorkspaceFrame::buildMenus() {
     addNew("Journal...",EditorKind::Journals,"New Journal...");
     addNew("Archive...",EditorKind::Archives,"New");
     addNew("GUI layout",EditorKind::Gui,"New GUI");
+    addNew("Door",EditorKind::Doors,"New UTD");
+    addNew("Encounter",EditorKind::Encounters,"New UTE");
+    addNew("Sound emitter",EditorKind::Sounds,"New UTS");
+    addNew("Trigger",EditorKind::Triggers,"New UTT");
+    addNew("Waypoint",EditorKind::Waypoints,"New UTW");
     file->AppendSubMenu(create,"New");
     file->Append(ID_Open,"Open resource...\tCtrl+O");
     file->Append(ID_OpenLiveModule,"Open Live Module...");
@@ -386,7 +391,7 @@ void WorkspaceFrame::captureEditorMenus(std::size_t index) {
         // intentionally omitted while an editor workspace is active.
         if(label.CmpNoCase("Help")==0) {hiddenMenus_[index].emplace_back(menu);continue;}
         if(label=="File") {
-            static const char* titles[]={"Table","Soundset","Talk table","Structured resource","Conversation","Journal","Model","Texture","Archive","Module","GUI layout","Item","Placeable","Creature","Merchant"};
+            static const char* titles[]={"Table","Soundset","Talk table","Structured resource","Conversation","Journal","Model","Texture","Archive","Module","GUI layout","Item","Placeable","Creature","Merchant","Door","Encounter","Sound","Trigger","Waypoint"};
             label=titles[index];
         }
         // All editors' own open remains available; host's Ctrl+O handles all types.
@@ -450,6 +455,11 @@ neomodules::Panel* WorkspaceFrame::ensureEditor(EditorKind kind) {
     case EditorKind::Items:items_=createItemEditorPanel(editors_,context,games);panel=items_;break;
     case EditorKind::Placeables:placeables_=createObjectEditorPanel(editors_,context,2044,games);panel=placeables_;break;
     case EditorKind::Creatures:creatures_=createObjectEditorPanel(editors_,context,2027,games);panel=creatures_;break;
+    case EditorKind::Doors:doors_=createObjectEditorPanel(editors_,context,2042,games);panel=doors_;break;
+    case EditorKind::Encounters:encounters_=createObjectEditorPanel(editors_,context,2040,games);panel=encounters_;break;
+    case EditorKind::Sounds:sounds_=createObjectEditorPanel(editors_,context,2035,games);panel=sounds_;break;
+    case EditorKind::Triggers:triggers_=createObjectEditorPanel(editors_,context,2032,games);panel=triggers_;break;
+    case EditorKind::Waypoints:waypoints_=createObjectEditorPanel(editors_,context,2058,games);panel=waypoints_;break;
     case EditorKind::Stores:stores_=createStoreEditorPanel(editors_,context,games,[this](auto resource,auto archive){openSnapshot(std::move(resource),{},false,std::move(archive));});panel=stores_;break;
     case EditorKind::Textures:textures_=neotpc::ui::createEditorPanel(editors_,context);panel=textures_;break;
     case EditorKind::Archives:
@@ -460,7 +470,7 @@ neomodules::Panel* WorkspaceFrame::ensureEditor(EditorKind kind) {
             return result;
         },[this](neoshared::ResourceDocument resource,const std::string& editor){
             std::shared_ptr<ArchiveContext> archive;
-            if(editor=="module"||editor=="store"||editor=="item"||editor=="creature"||editor=="placeable"||editor=="neomdl"||editor=="neogui")archive=captureArchiveContext(resource);
+            if(editor=="module"||editor=="store"||editor=="item"||editor=="creature"||editor=="placeable"||editor=="door"||editor=="encounter"||editor=="sound"||editor=="trigger"||editor=="waypoint"||editor=="neomdl"||editor=="neogui")archive=captureArchiveContext(resource);
             if(resource.module.empty())resource.module=neoshared::bif::ModFolder::moduleName(resource.sourcePath);
             openSnapshot(std::move(resource),editor,false,std::move(archive));
         }});
@@ -498,6 +508,12 @@ void WorkspaceFrame::destroyEditor(EditorKind kind) {
     case EditorKind::Placeables:placeables_=nullptr;break;
     case EditorKind::Creatures:creatures_=nullptr;break;
     case EditorKind::Stores:stores_=nullptr;break;
+    case EditorKind::Doors:doors_=nullptr;break;
+    case EditorKind::Encounters:encounters_=nullptr;break;
+    case EditorKind::Sounds:sounds_=nullptr;break;
+    case EditorKind::Triggers:triggers_=nullptr;break;
+    case EditorKind::Waypoints:waypoints_=nullptr;break;
+
     }
     panel->Hide();panel->Destroy();
 }
@@ -613,6 +629,11 @@ bool WorkspaceFrame::openSnapshot(neoshared::ResourceDocument resource,const std
     case EditorKind::Archives:ok=archives_->openResource(std::move(resource));break;
     case EditorKind::Modules:
         showEditor(selected);ok=modules_->openResource(std::move(resource),std::move(archive));break;
+    case EditorKind::Doors:showEditor(selected);ok=doors_->openResource(std::move(resource),std::move(archive));break;
+    case EditorKind::Encounters:showEditor(selected);ok=encounters_->openResource(std::move(resource),std::move(archive));break;
+    case EditorKind::Sounds:showEditor(selected);ok=sounds_->openResource(std::move(resource),std::move(archive));break;
+    case EditorKind::Triggers:showEditor(selected);ok=triggers_->openResource(std::move(resource),std::move(archive));break;
+    case EditorKind::Waypoints:showEditor(selected);ok=waypoints_->openResource(std::move(resource),std::move(archive));break;
     case EditorKind::Stores:showEditor(selected);ok=stores_->openResource(std::move(resource),std::move(archive));break;
     }
     if(ok) {
@@ -648,6 +669,11 @@ void WorkspaceFrame::openPath(const std::filesystem::path& input,const std::stri
         case EditorKind::Items:showEditor(selected);ok=items_->openFile(path);break;
         case EditorKind::Placeables:showEditor(selected);ok=placeables_->openFile(path);break;
         case EditorKind::Creatures:showEditor(selected);ok=creatures_->openFile(path);break;
+        case EditorKind::Doors:showEditor(selected);ok=doors_->openFile(path);break;
+        case EditorKind::Encounters:showEditor(selected);ok=encounters_->openFile(path);break;
+        case EditorKind::Sounds:showEditor(selected);ok=sounds_->openFile(path);break;
+        case EditorKind::Triggers:showEditor(selected);ok=triggers_->openFile(path);break;
+        case EditorKind::Waypoints:showEditor(selected);ok=waypoints_->openFile(path);break;
         case EditorKind::Stores:showEditor(selected);ok=stores_->openFile(path);break;
         case EditorKind::Dialogues:ok=dialogues_->openFile(path);break;
         case EditorKind::Journals:ok=journals_->openFile(path);break;

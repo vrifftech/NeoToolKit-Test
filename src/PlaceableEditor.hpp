@@ -1,6 +1,7 @@
 #pragma once
 
 #include "NeoModulePanel.hpp"
+#include "BlueprintControls.hpp"
 #include "ArchiveContext.hpp"
 #include <core/AreaLoadTables.hpp>
 #include <core/ModelDocument.hpp>
@@ -20,10 +21,8 @@ namespace neotoolkit {
 
 class CreatureLists;
 
-class ObjectEditor final : public wxPanel {
+class ObjectEditor final : public BlueprintControls {
 public:
-    using Edit=std::function<void(const std::string&,const std::string&,const std::string&,const std::string&)>;
-    using Mutate=std::function<void(const std::function<void(neogff::GffModel&)>&,const std::string&)>;
     ObjectEditor(wxWindow* parent,std::uint16_t type,Edit edit,Mutate mutate={});
     std::uint16_t type() const noexcept {return type_;}
     ~ObjectEditor() override;

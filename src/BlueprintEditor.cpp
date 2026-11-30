@@ -41,10 +41,11 @@ BlueprintPanel::BlueprintPanel(wxWindow* parent,Actions actions)
         button->Bind(wxEVT_BUTTON,[this,action=std::move(action)](wxCommandEvent&){try {if(applyPending())action();}catch(const std::exception& e){wxui::showError(this,e);}});
         return button;
     };
-    command("View GFF",actions_.fields);
+    command("View GFF",actions_.fields)->SetToolTip("View and edit the complete GFF structure, including other translations, saved runtime state and fields outside this specialized page.");
     undo_=command("Undo",actions_.undo);redo_=command("Redo",actions_.redo);
     undo_->Show(bool(actions_.undo));redo_->Show(bool(actions_.redo));
-    save_=command(actions_.saveLabel.c_str(),actions_.save);
+    undo_->SetToolTip("Undo the most recent edit in this document.");redo_->SetToolTip("Reapply the most recently undone edit in this document.");
+    save_=command(actions_.saveLabel.c_str(),actions_.save);save_->SetToolTip("Save edits through this document's existing save workflow.");
     if(actions_.package)command("Package MOD...",actions_.package);
     box->Add(tools,0,wxEXPAND|wxLEFT|wxRIGHT,5);
     auto* split=split_=new wxSplitterWindow(this,wxID_ANY,wxDefaultPosition,wxDefaultSize,wxSP_LIVE_UPDATE);
@@ -167,16 +168,16 @@ void BlueprintPanel::buildProperties(std::uint16_t type) {
     properties_->Layout();
 }
 void BlueprintPanel::open(std::uint16_t type,neomdl::model::GameVersion game,const std::string& title,const neogff::GffStruct& root,neomdl::ResourceResolver resolver,std::shared_ptr<neomdl::GameResourceSession> session,std::shared_ptr<neoshared::bif::LooseArchiveCatalog> catalog,const std::filesystem::path& directory) {
-    if(type_!=type||game_!=game) {type_=type;game_=game;if(type!=2044&&type!=2027)buildProperties(type);preview_->clear();itemPreview_->clear();}
+    if(type_!=type||game_!=game) {type_=type;game_=game;if(type==2051||type==2025)buildProperties(type);else {for(auto& r:rows_)if(auto* text=dynamic_cast<wxTextCtrl*>(r.control))text->DiscardEdits();rows_.clear();}preview_->clear();itemPreview_->clear();}
     preview_->clear();previewStatus_->SetLabel("Choose Game resources to load this merchant's preview.");previewStatus_->Show();
     session_=std::move(session);catalog_=std::move(catalog);directory_=directory;source_->SetLabel(wxui::toWx(title+actions_.sourceNote));
-    const bool object=type==2044||type==2027;split_->Show(!object);
+    const bool object=type!=2051&&type!=2025;split_->Show(!object);
     if(object) {
         if(!object_||object_->type()!=type) {
             if(object_) {object_->clear();GetSizer()->Detach(object_);object_->Destroy();}
-            object_=new ObjectEditor(this,type,actions_.edit,actions_.mutate);GetSizer()->Add(object_,1,wxEXPAND|wxALL,4);
+            object_=createBlueprintControls(this,type,actions_.edit,actions_.mutate);GetSizer()->Add(object_,1,wxEXPAND|wxALL,4);
         }
-        object_->Show();object_->Enable();object_->open(root,resolver,game);
+        object_->setResourceContext(session_,catalog_,directory_);object_->Show();object_->Enable();object_->open(root,resolver,game);
     } else if(object_) {object_->clear();object_->Hide();}
     const bool store=type==2051,item=type==2025;stockPage_->Show(store);previewPage_->Show(store);itemPreview_->Show(item);
     if(store)stock_->setResources(resolver,session_?neoshared::game::findExistingPathCaseInsensitive(session_->installation()->installPath/"dialog.tlk"):std::filesystem::path{},game);
@@ -189,7 +190,7 @@ void BlueprintPanel::open(std::uint16_t type,neomdl::model::GameVersion game,con
 }
 void BlueprintPanel::refresh(const neogff::GffStruct& root,neomdl::ResourceResolver resolver,bool itemsChanged) {
     root_=&root;resolver_=std::move(resolver);
-    if(type_==2044||type_==2027) {
+    if(type_!=2051&&type_!=2025) {
         if(type_==2027&&itemsChanged)object_->open(root,resolver_,game_);else object_->refresh(root,resolver_);
         return;
     }

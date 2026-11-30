@@ -39,6 +39,7 @@ public:
     void refresh(const neogff::GffStruct& root,neomdl::ResourceResolver resolver,bool itemsChanged=false);
     void clear();
     bool applyPending();
+    void setSourceNote(std::string note) {actions_.sourceNote=std::move(note);}
     void setSaveLabel(const std::string& label);
     void setHistory(bool undo,bool redo);
     void selectInventory(std::size_t index);
@@ -67,7 +68,7 @@ private:
     ItemListView* stock_{};wxCheckBox* infinite_{};
     ShopPreview* preview_{};
     wxPanel* previews_{};ItemPreview* itemPreview_{};
-    ObjectEditor* object_{};
+    BlueprintControls* object_{};
     wxButton* add_{};wxButton* duplicate_{};wxButton* remove_{};wxButton* itemFields_{};
     wxButton* save_{};wxButton* undo_{};wxButton* redo_{};wxSplitterWindow* split_{};
 };
@@ -82,6 +83,7 @@ public:
         std::shared_ptr<neoshared::bif::LooseArchiveCatalog> catalog,const std::filesystem::path& directory);
     void refresh(const neogff::GffStruct& root,neomdl::ResourceResolver resolver,bool itemsChanged=false) {panel_->refresh(root,std::move(resolver),itemsChanged);}
     void clear() {panel_->clear();Hide();}
+    void setSourceNote(std::string note) {panel_->setSourceNote(std::move(note));}
     bool applyPending() {return panel_->applyPending();}
     void setHistory(bool undo,bool redo) {panel_->setHistory(undo,redo);}
     void selectInventory(std::size_t index) {panel_->selectInventory(index);}

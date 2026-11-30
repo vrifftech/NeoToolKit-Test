@@ -33,7 +33,7 @@ int englishId(const neogff::GffLocalizedStringField* value) {
 }
 }
 
-ObjectEditor::ObjectEditor(wxWindow* parent,std::uint16_t type,Edit edit,Mutate mutate):wxPanel(parent),edit_(std::move(edit)),type_(type),previewTimer_(this) {
+ObjectEditor::ObjectEditor(wxWindow* parent,std::uint16_t type,Edit edit,Mutate mutate):BlueprintControls(parent,wxID_ANY),edit_(std::move(edit)),type_(type),previewTimer_(this) {
     Bind(wxEVT_TIMER,[this](wxTimerEvent&){tickCreaturePreview();},previewTimer_.GetId());
     auto* box=new wxBoxSizer(wxVERTICAL);auto* split=new wxSplitterWindow(this,wxID_ANY,wxDefaultPosition,wxDefaultSize,wxSP_LIVE_UPDATE);
     auto* tabs=new wxChoicebook(split,wxID_ANY);wxScrolledWindow* pages[6];wxFlexGridSizer* layouts[6];
@@ -440,9 +440,9 @@ void ObjectEditor::updatePreview() {
         }
         previewStatus_=model+": "+(diagnostic.empty()?command.animationName:diagnostic);
     }
-    neomdl::OwnerVisualEffects effects;effects.colorShiftEnabled=game_==neomdl::model::GameVersion::Kotor2&&number<neogff::GffByteField>(*root_,"UseTweakColor");
-    const auto color=number<neogff::GffUInt32Field>(*root_,"TweakColor");effects.colorShift={{float(color&255u)/255,float((color>>8u)&255u)/255,float((color>>16u)&255u)/255,1}};
-    std::string error;canvas_->setOwnerVisualEffects(0,effects,error);
+    neomdl::OwnerVisualEffects effects;effects.perObjectIlluminationEnabled=game_==neomdl::model::GameVersion::Kotor2&&number<neogff::GffByteField>(*root_,"UseTweakColor");
+    const auto color=number<neogff::GffUInt32Field>(*root_,"TweakColor");effects.perObjectIllumination={{float(color&255u)/255,float((color>>8u)&255u)/255,float((color>>16u)&255u)/255}};
+    std::string error;if(!canvas_->setOwnerVisualEffects(0,effects,error))throw std::runtime_error(error);
 }
 
 void ObjectEditor::clear() {

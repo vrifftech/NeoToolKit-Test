@@ -11,9 +11,9 @@
 #include <vector>
 namespace neotoolkit {
 enum class EditorKind : std::size_t {
-    Tables, Soundsets, TalkTables, Gff, Dialogues, Journals, Models, Textures, Archives, Modules, Gui, Items, Placeables, Creatures, Stores
+    Tables, Soundsets, TalkTables, Gff, Dialogues, Journals, Models, Textures, Archives, Modules, Gui, Items, Placeables, Creatures, Stores, Doors, Encounters, Sounds, Triggers, Waypoints
 };
-inline constexpr std::size_t kEditorCount=15;
+inline constexpr std::size_t kEditorCount=20;
 struct EditorChoice { EditorKind kind; std::string id; std::string label; };
 inline std::string editorExtensionForPath(const std::filesystem::path& path) {
     return neomdl::asciiModelSuffix(path) ? ".mdl" : neoshared::pathToUtf8(path.extension());
@@ -46,6 +46,16 @@ inline std::vector<EditorChoice> editorsForExtension(std::string ext) {
     if(ext==".utc")return {{EditorKind::Creatures,"creature","Open with Creature Editor"},
                            {EditorKind::Gff,"neogff","Open with NeoGFF"}};
     if(ext==".utp")return {{EditorKind::Placeables,"placeable","Open with Placeable Editor"},
+                           {EditorKind::Gff,"neogff","Open with NeoGFF"}};
+    if(ext==".utd")return {{EditorKind::Doors,"door","Open with Door Editor"},
+                           {EditorKind::Gff,"neogff","Open with NeoGFF"}};
+    if(ext==".ute")return {{EditorKind::Encounters,"encounter","Open with Encounter Editor"},
+                           {EditorKind::Gff,"neogff","Open with NeoGFF"}};
+    if(ext==".uts")return {{EditorKind::Sounds,"sound","Open with Sound Editor"},
+                           {EditorKind::Gff,"neogff","Open with NeoGFF"}};
+    if(ext==".utt")return {{EditorKind::Triggers,"trigger","Open with Trigger Editor"},
+                           {EditorKind::Gff,"neogff","Open with NeoGFF"}};
+    if(ext==".utw")return {{EditorKind::Waypoints,"waypoint","Open with Waypoint Editor"},
                            {EditorKind::Gff,"neogff","Open with NeoGFF"}};
     if(neogff::isKnownGffResourceExtension(ext))return {{EditorKind::Gff,"neogff","Open with NeoGFF"}};
     return {};

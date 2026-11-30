@@ -76,6 +76,12 @@ private:
     ObjectEditorPanel* placeables_{};
     ObjectEditorPanel* creatures_{};
     StoreEditorPanel* stores_{};
+    ObjectEditorPanel* doors_{};
+    ObjectEditorPanel* encounters_{};
+    ObjectEditorPanel* sounds_{};
+    ObjectEditorPanel* triggers_{};
+    ObjectEditorPanel* waypoints_{};
+
     wxNotebook* editors_{};
     std::array<std::vector<Menu>,kEditorCount> menus_;
     std::array<std::vector<std::unique_ptr<wxMenu>>,kEditorCount> hiddenMenus_;
