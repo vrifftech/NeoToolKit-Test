@@ -32,11 +32,14 @@ public:
     virtual bool applyPending()=0;
     virtual void clear()=0;
     virtual std::vector<std::filesystem::path> openPaths() const=0;
+    void setEmbedded(bool embedded,std::function<void(const std::string&)> editItem={}) {embedded_=embedded;editItem_=std::move(editItem);}
     void setResourceContext(std::shared_ptr<neomdl::GameResourceSession> session,
             std::shared_ptr<neoshared::bif::LooseArchiveCatalog> catalog={},std::filesystem::path directory={},std::shared_ptr<ArchiveContext> archive={}) {
         session_=std::move(session);catalog_=std::move(catalog);directory_=std::move(directory);archive_=std::move(archive);
     }
 protected:
+    bool embedded_{};
+    std::function<void(const std::string&)> editItem_;
     std::shared_ptr<neomdl::GameResourceSession> session_;
     std::shared_ptr<neoshared::bif::LooseArchiveCatalog> catalog_;
     std::filesystem::path directory_;

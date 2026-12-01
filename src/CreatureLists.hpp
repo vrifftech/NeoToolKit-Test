@@ -10,6 +10,7 @@ class CreatureLists final : public wxPanel {
 public:
     CreatureLists(wxWindow* parent,ObjectEditor::Mutate mutate);
     void setResources(neomdl::ResourceResolver resolver,neomdl::model::GameVersion game);
+    void setEmbedded(bool value,std::function<void(const std::string&)> editItem) {embedded_=value;editItem_=std::move(editItem);}
     void refresh(const neogff::GffStruct& root);
     bool applyPending();
     void clear();
@@ -28,7 +29,8 @@ private:
     const neogff::GffStruct* root_{};
     std::vector<Column> columns_;
     wxChoice* kind_{};wxChoice* class_{};
-    wxGrid* grid_{};wxButton* add_{};wxButton* remove_{};wxStaticText* status_{};
+    wxGrid* grid_{};wxButton* add_{};wxButton* remove_{};wxButton* item_{};wxStaticText* status_{};
+    bool embedded_{};std::function<void(const std::string&)> editItem_;
     int kindSelection_{},classSelection_{wxNOT_FOUND};
     bool changing_{},invalid_{};
 };

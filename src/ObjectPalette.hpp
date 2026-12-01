@@ -50,14 +50,27 @@ struct ObjectPlacementOptions {
 wxDECLARE_EVENT(EVT_OBJECT_PLACEMENT_MODE,wxCommandEvent);
 wxDECLARE_EVENT(EVT_TRIGGER_POLYGON_REQUESTED,wxCommandEvent);
 wxDECLARE_EVENT(EVT_BLUEPRINT_SELECTION_CHANGED,wxCommandEvent);
+wxDECLARE_EVENT(EVT_BLUEPRINT_NEW,wxCommandEvent);
+wxDECLARE_EVENT(EVT_BLUEPRINT_EDIT,wxCommandEvent);
 
 class ObjectPalette final : public wxPanel {
 public:
     explicit ObjectPalette(wxWindow* parent,bool inventory=false);
     void setResources(std::shared_ptr<neomdl::GameResourceSession> session,
-        std::shared_ptr<neoshared::bif::LooseArchiveCatalog> catalog,std::filesystem::path directory);
+        std::shared_ptr<neoshared::bif::LooseArchiveCatalog> catalog,std::filesystem::path directory,
+        std::function<neomdl::ResourceResolver()> workingResources={},
+        std::function<std::vector<neomdl::GameResourceEntry>()> workingTemplates={});
+    void refreshResources();
+    void setInventoryResources(std::shared_ptr<neomdl::GameResourceSession> session,
+        neomdl::ResourceResolver resolver,const std::vector<std::string>& names);
     void clear();
     void setPlacementEnabled(bool enabled);
+    void setPaintPalette();
+    void selectBlueprint(const std::string& resref,std::uint16_t type);
+    std::uint16_t paintType() const;
+    void setPickerMode(const std::string& hint);
+    void focusSearch();
+    void restrictType(std::uint16_t type);
     bool placing() const;
     void stopPlacing();
     neoshared::ResourceDocument selectedBlueprint() const;
@@ -79,16 +92,22 @@ private:
     wxListCtrl* entries_{};wxSearchCtrl* search_{};wxToggleButton* place_{};
     ItemListView* itemList_{};wxTextCtrl* itemDetails_{};
     wxTextCtrl* heading_{};wxTextCtrl* height_{};wxTextCtrl* triggerSize_{};
-    wxStaticText* heightLabel_{};wxStaticText* summary_{};
+    wxStaticText* heightLabel_{};wxStaticText* summary_{};wxStaticText* hint_{};
     wxButton* draw_{};
+    wxButton* new_{};wxButton* edit_{};
+    std::vector<wxToggleButton*> types_;
     std::shared_ptr<neomdl::GameResourceSession> active_,selected_;
     std::shared_ptr<neoshared::bif::LooseArchiveCatalog> catalog_;
     neomdl::ResourceResolver archiveResources_;
+    neomdl::ResourceResolver inventoryResources_;
+    std::function<neomdl::ResourceResolver()> workingResources_;
+    std::function<std::vector<neomdl::GameResourceEntry>()> workingTemplates_;
     std::filesystem::path directory_;
     std::vector<neomdl::ModuleScope> scopes_;
     std::vector<neomdl::GameResourceEntry> blueprints_;
     bool placementEnabled_{};
     bool inventory_{};
+    std::optional<std::uint16_t> requiredType_;
 };
 
 }

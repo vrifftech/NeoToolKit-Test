@@ -1,5 +1,6 @@
 #include "StoreEditorPanel.hpp"
 #include "BlueprintEditor.hpp"
+#include "ItemData.hpp"
 #include "wx/GFFEditorPanel.hpp"
 #include "NeoViewState.hpp"
 #include "TemplateGame.hpp"
@@ -65,7 +66,7 @@ public:
         actions.stock=[this](BlueprintPanel::StockAction action,std::size_t index,bool enabled) {
             auto& list=static_cast<neogff::GffList&>(*fields_->activeModel()->gff().root()->GetFieldByLabel("ItemList"));
             if(action==BlueprintPanel::StockAction::Remove)list.allStructs().erase(list.allStructs().begin()+index);
-            else if(action==BlueprintPanel::StockAction::Duplicate) {auto copy=list.GetStruct(index)->Clone();auto& item=static_cast<neogff::GffStruct&>(*copy);if(item.GetFieldByLabel("ObjectId"))item.DeleteField("ObjectId");list.AddStruct(static_cast<neogff::GffStruct*>(copy.release()));}
+            else if(action==BlueprintPanel::StockAction::Duplicate) {auto copy=list.GetStruct(index)->Clone();clearStoredObjectIds(static_cast<neogff::GffStruct&>(*copy));list.AddStruct(static_cast<neogff::GffStruct*>(copy.release()));}
             else {
                 auto& item=*list.GetStruct(index);auto* flag=static_cast<neogff::GffByteField*>(item.GetFieldByLabel("Infinite"));
                 if(flag)flag->value=enabled?1:0;

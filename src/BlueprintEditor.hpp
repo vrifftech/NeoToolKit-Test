@@ -29,6 +29,7 @@ public:
         std::function<void(neoshared::ResourceDocument,const neomdl::ResourceResolver&)> addItem;
         std::function<void(StockAction,std::size_t,bool)> stock;
         std::function<void(const std::string&,std::uint16_t)> itemFields;
+        std::function<void(const std::string&)> embeddedItem;
         std::function<void()> fields,save,package,undo,redo;
         std::string saveLabel="Save resources...";
         std::string sourceNote=" — module override; affects instances using this template. Save resources or Package MOD includes edits.";
@@ -41,6 +42,7 @@ public:
     void clear();
     bool applyPending();
     void setSourceNote(std::string note) {actions_.sourceNote=std::move(note);}
+    void setEmbedded(bool value) {embedded_=value;}
     void setSaveLabel(const std::string& label);
     void setHistory(bool undo,bool redo);
     void selectInventory(std::size_t index);
@@ -55,6 +57,7 @@ private:
     void loadPreview();
     Actions actions_;
     std::uint16_t type_{};
+    bool embedded_{};
     neomdl::model::GameVersion game_{};
     const neogff::GffStruct* root_{};
     std::vector<Row> rows_;
@@ -86,6 +89,7 @@ public:
     void refresh(const neogff::GffStruct& root,neomdl::ResourceResolver resolver,bool itemsChanged=false) {panel_->refresh(root,std::move(resolver),itemsChanged);}
     void clear() {panel_->clear();Hide();}
     void setSourceNote(std::string note) {panel_->setSourceNote(std::move(note));}
+    void setEmbedded(bool value) {panel_->setEmbedded(value);}
     bool applyPending() {return panel_->applyPending();}
     void setHistory(bool undo,bool redo) {panel_->setHistory(undo,redo);}
     void selectInventory(std::size_t index) {panel_->selectInventory(index);}

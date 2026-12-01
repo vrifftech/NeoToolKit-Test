@@ -52,21 +52,26 @@ void ShopPreview::load(const std::string& layout,const neomdl::ResourceResolver&
     else for(const auto* name:{"UIBIT_EQP_ITM1","UIBIT_EQP_ITM2","UIBIT_EQP_ITM3"})texture(name);
     renderer_.cacheFont("fnt_d16x16");firstRow_=0;Refresh();
 }
-void ShopPreview::setStore(const GffStruct& store,const neomdl::ResourceResolver& resolver,int selected) {
+void ShopPreview::setStore(const GffStruct& store,const neomdl::ResourceResolver& resolver,int selected,bool embedded) {
     neomdl::ResourceLoadScope loading(neomdl::resourceLoadJob());
     resolver_=resolver;items_.clear();selection_=selected;
     if(!loaded())return;
     markUp_=integer(store,"MarkUp");buyPage_=(byte(store,"BuySellFlag",3)&1u)!=0;
     std::map<std::string,ItemData> templates;std::vector<Item> pending;
     if(const auto* list=field<GffList>(store,"ItemList"))for(std::size_t i=0;i<list->count();++i) {
-        const auto& record=*list->GetStruct(i);const auto name=neomdl::resourceKey(string(record,"InventoryRes"));
-        if(name.empty())throw std::runtime_error("ItemList\\"+std::to_string(i)+" has no InventoryRes. UTM starting stock must reference a UTI; saved item data belongs to a GIT store.");
-        auto item=templates.find(name);
-        if(item==templates.end()) {
-            const auto resource=resolver_(name,2025).value();
-            GffFile file;file.LoadBytes(resource.bytes);item=templates.emplace(name,reader_->read(*file.root())).first;
+        const auto& record=*list->GetStruct(i);Item row;
+        if(embedded)static_cast<ItemData&>(row)=reader_->readInstance(record);
+        else {
+            const auto name=neomdl::resourceKey(string(record,"InventoryRes"));
+            if(name.empty())throw std::runtime_error("ItemList\\"+std::to_string(i)+" has no InventoryRes. UTM starting stock must reference a UTI.");
+            auto item=templates.find(name);
+            if(item==templates.end()) {
+                const auto resource=resolver_(name,2025).value();
+                GffFile file;file.LoadBytes(resource.bytes);item=templates.emplace(name,reader_->read(*file.root())).first;
+            }
+            static_cast<ItemData&>(row)=item->second;
         }
-        Item row;static_cast<ItemData&>(row)=item->second;row.sources={i};row.infinite=byte(record,"Infinite")!=0;
+        row.sources={i};row.infinite=byte(record,"Infinite")!=0;
         if(!row.plot)texture(row.icon);
         pending.push_back(std::move(row));
     }

@@ -32,6 +32,7 @@ public:
     void open(const neogff::GffStruct& root,neomdl::ResourceResolver resolver,neomdl::model::GameVersion game);
     void refresh(const neogff::GffStruct& root);
     void refresh(const neogff::GffStruct& root,const neomdl::ResourceResolver& resolver) {tables_.resolver=resolver;refresh(root);}
+    void refreshItems(const neomdl::ResourceResolver& resolver);
     bool applyPending();
     void clear();
     std::vector<std::filesystem::path> openPaths() const;
@@ -76,8 +77,9 @@ private:
     CreatureLists* lists_{};
     ItemListView* inventory_{};
     wxTextCtrl* itemDescription_{};
-    wxButton* addItem_{};wxButton* duplicateItem_{};wxButton* removeItem_{};
+    wxButton* addItem_{};wxButton* duplicateItem_{};wxButton* removeItem_{};wxButton* editInventoryItem_{};
     std::vector<std::string> inventoryKey_;
+    std::vector<std::uint8_t> inventorySnapshot_;
     std::string resourceErrors_,previewStatus_;
     wxChoice* animationPicker_{};
     neomdl::ui::ModelCanvas* canvas_{};

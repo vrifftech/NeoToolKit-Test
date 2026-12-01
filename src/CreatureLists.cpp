@@ -1,9 +1,11 @@
 #include "CreatureLists.hpp"
 #include "CreatureTooltips.hpp"
+#include "ItemData.hpp"
 #include <wx/button.h>
 #include <wx/choice.h>
 #include <wx/sizer.h>
 #include <wx/stattext.h>
+#include <wx/textdlg.h>
 #include <algorithm>
 
 namespace neotoolkit {
@@ -30,6 +32,9 @@ CreatureLists::CreatureLists(wxWindow* parent,ObjectEditor::Mutate mutate):wxPan
     auto* buttons=new wxBoxSizer(wxHORIZONTAL);add_=new wxButton(this,wxID_ANY,"Add");remove_=new wxButton(this,wxID_ANY,"Remove");
     add_->SetToolTip("Add an entry to the selected list. Complete its fields to choose the intended class, ability or item.");
     buttons->Add(add_,0,wxALL,4);buttons->Add(remove_,0,wxALL,4);box->Add(buttons);
+    item_=new wxButton(this,wxID_ANY,"Edit item...");buttons->Add(item_,0,wxALL,4);
+    item_->SetToolTip("Open the selected item's properties. Full item records edit this creature's copy; referenced items open their UTI template.");
+    item_->Bind(wxEVT_BUTTON,[this](wxCommandEvent&){try {if(applyPending())editItem_(path()+"\\"+std::to_string(grid_->GetGridCursorRow()));}catch(const std::exception& e){wxui::showError(this,e);}});
     status_=new wxStaticText(this,wxID_ANY,"");status_->Wrap(FromDIP(420));box->Add(status_,0,wxEXPAND|wxALL,4);SetSizer(box);
     const auto tooltips=[this](wxWindow* window,bool rows,bool columns) {
         window->Bind(wxEVT_MOTION,[this,window,rows,columns](wxMouseEvent& event) {
@@ -37,7 +42,7 @@ CreatureLists::CreatureLists(wxWindow* parent,ObjectEditor::Mutate mutate):wxPan
             const int row=rows?grid_->YToRow(y):wxNOT_FOUND,col=columns?grid_->XToCol(x):wxNOT_FOUND;
             wxString text;
             if(kind_->GetSelection()==0&&row>=0&&row<8)text=wxui::toWx(creatureSkillTooltip(row));
-            else if(col>=0&&col<int(columns_.size()))text=wxui::toWx(creatureColumnTooltip(kind_->GetSelection(),col));
+            else if(col>=0&&col<int(columns_.size()))text=embedded_&&(kind_->GetSelection()==5||kind_->GetSelection()==6)?wxui::toWx(columns_[col].field.empty()?"Equipment slot for this embedded item.":"Edit the embedded item's "+columns_[col].title+". Edit item opens all authoring properties."):wxui::toWx(creatureColumnTooltip(kind_->GetSelection(),col));
             if(window->GetToolTipText()!=text)window->SetToolTip(text);
             event.Skip();
         });
@@ -59,7 +64,8 @@ CreatureLists::CreatureLists(wxWindow* parent,ObjectEditor::Mutate mutate):wxPan
     remove_->Bind(wxEVT_BUTTON,[this](wxCommandEvent&){try {if(applyPending())remove();}catch(const std::exception& e){wxui::showError(this,e);}});
     grid_->Bind(wxEVT_GRID_CELL_CHANGING,[this](wxGridEvent& event){try {validate(event.GetRow(),event.GetCol(),event.GetString());invalid_=false;event.Skip();}catch(const std::exception& e){invalid_=true;event.Veto();wxui::showError(this,e);}});
     grid_->Bind(wxEVT_GRID_CELL_CHANGED,[this](wxGridEvent& event){try {
-        const auto row=event.GetRow(),col=event.GetCol();const auto value=validate(row,col,grid_->GetCellValue(row,col));const auto column=columns_.at(col);const auto parent=path();
+        const auto row=event.GetRow(),col=event.GetCol();const auto value=validate(row,col,grid_->GetCellValue(row,col));auto column=columns_.at(col);const auto parent=path();
+        if(embedded_&&column.type=="ResRef")column.field=storedItemReference(*list()->GetStruct(row))->GetLabel();
         if(kind_->GetSelection()>=7) {
             const bool bits=kind_->GetSelection()==7;const auto word=bits?row/32:row;
             change([&](neogff::GffModel& model) {
@@ -90,7 +96,7 @@ CreatureLists::CreatureLists(wxWindow* parent,ObjectEditor::Mutate mutate):wxPan
 }
 
 void CreatureLists::setResources(neomdl::ResourceResolver resolver,neomdl::model::GameVersion game) {
-    tables_={std::move(resolver),{}};game_=game;
+    tables_={std::move(resolver),{}};game_=game;root_=nullptr;selectList();
 }
 
 std::string CreatureLists::path() const {
@@ -122,6 +128,7 @@ void CreatureLists::selectList() {
     case 7:columns_={{"Variable","Initial value","BYTE","0",{},0,1}};break;
     case 8:columns_={{"Variable","Initial value","BYTE","0",{},0,255}};break;
     }
+    item_->Show(embedded_&&(kind_->GetSelection()==5||kind_->GetSelection()==6));
     if(grid_->GetNumberRows())grid_->DeleteRows(0,grid_->GetNumberRows());
     if(grid_->GetNumberCols())grid_->DeleteCols(0,grid_->GetNumberCols());
     grid_->AppendCols(int(columns_.size()));
@@ -162,7 +169,11 @@ void CreatureLists::refresh(const neogff::GffStruct& root) {
             const auto entry=kind_->GetSelection()==7?row/32:row;
             const auto* item=entries&&std::size_t(entry)<entries->count()?entries->GetStruct(entry):nullptr;
             const auto* field=item&&!column.field.empty()?item->GetFieldByLabel(column.field):nullptr;
+            const bool itemReference=embedded_&&(kind_->GetSelection()==5||kind_->GetSelection()==6)&&column.type=="ResRef";
+            if(itemReference)field=storedItemReference(*item);
             std::string value=column.field.empty()?std::to_string(item->typeid_):field?field->GetString():column.initial;
+            if(itemReference&&!field)value="(embedded item)";
+            grid_->SetReadOnly(row,int(col),itemReference&&!field);
             for(const auto& choice:choices)if(wxui::toStd(choice).substr(0,wxui::toStd(choice).find(": "))==value) {value=wxui::toStd(choice);break;}
             if(kind_->GetSelection()==7)value=std::to_string((std::stoul(value)>>(row%32))&1u);
             if(column.field=="SpellFlags"||kind_->GetSelection()==7) {
@@ -177,6 +188,7 @@ void CreatureLists::refresh(const neogff::GffStruct& root) {
         }
     }
     add_->Enable(bool(mutate_)&&(kind_->GetSelection()!=3||class_->GetSelection()!=wxNOT_FOUND)&&(kind_->GetSelection()!=1||count<3));remove_->Enable(bool(mutate_)&&count>(kind_->GetSelection()==1?1:0));
+    item_->Enable(count!=0);
     remove_->SetToolTip(kind_->GetSelection()==1?"Remove the selected class and its stored power list. At least one class must remain.":"Remove the selected list entry.");
     if(cursor>=0&&count)grid_->SetGridCursor(std::min(cursor,count-1),0);
     if(kind_->GetSelection()==1)if(const auto* history=dynamic_cast<const neogff::GffList*>(root.GetFieldByLabel("LvlStatList"));history&&history->count()) {
@@ -220,6 +232,13 @@ void CreatureLists::change(const std::function<void(neogff::GffModel&)>& action,
 }
 void CreatureLists::add() {
     const auto parent=path();const auto kind=kind_->GetSelection();
+    neogff::GffFile itemTemplate;bool copyItem=embedded_&&(kind==5||kind==6);
+    if(copyItem) {
+        wxTextEntryDialog dialog(this,"Item template resource name, without .uti","Add embedded item");if(dialog.ShowModal()!=wxID_OK)return;
+        const auto name=neomdl::resourceKey(wxui::toStd(dialog.GetValue()));const auto resource=tables_.resolver(name,2025);
+        if(!resource)throw std::runtime_error("Item template not found: "+name+".uti");
+        itemTemplate.LoadBytes(resource->bytes);
+    }
     if(kind==1) {
         unsigned total=1;if(const auto* classes=list())for(const auto& entry:classes->allStructs()) {const auto* level=entry->GetFieldByLabel("ClassLevel");total+=level?unsigned(std::stoul(level->GetString())):1u;}
         if(total>255)throw std::invalid_argument("Adding a class would overflow the game's 0 to 255 total level storage.");
@@ -227,12 +246,14 @@ void CreatureLists::add() {
     change([&](neogff::GffModel& model){
         if(!model.gff().GetFieldByLabel(parent)) {const auto slash=parent.find_last_of('\\');model.addField(slash==std::string::npos?std::string{}:parent.substr(0,slash),paths[kind],"List");}
         auto& entries=static_cast<neogff::GffList&>(*model.gff().GetFieldByLabel(parent));auto item=std::make_unique<neogff::GffStruct>();item->typeid_=kind==1?2:kind==2?1:kind==3?3:kind==4?4:0;
+        if(copyItem)for(const auto& field:itemTemplate.root()->allFields())if(field->GetLabel()!="ObjectId"&&field->GetLabel()!="EquippedRes"&&field->GetLabel()!="InventoryRes")item->AddField(field->Clone());
         for(const auto& column:columns_) {
             if(column.field.empty()) {
                 const auto slot=std::find_if(slots.begin(),slots.end(),[&](const auto& slot){return (slot.first<262144||game_==neomdl::model::GameVersion::Kotor2)&&std::none_of(entries.allStructs().begin(),entries.allStructs().end(),[&](const auto& entry){return entry->typeid_==slot.first;});});
                 if(slot==slots.end())throw std::invalid_argument("Every equipment slot is occupied.");
                 item->typeid_=slot->first;
             } else {
+                if(copyItem&&(column.type=="ResRef"||item->GetFieldByLabel(column.field)))continue;
                 auto value=column.initial;
                 if(column.field=="SpellFlags")value="1";
                 if(column.field=="Class") {unsigned id=0;while(std::any_of(entries.allStructs().begin(),entries.allStructs().end(),[&](const auto& entry){const auto* field=entry->GetFieldByLabel("Class");return field&&std::stoul(field->GetString())==id;}))++id;value=std::to_string(id);}

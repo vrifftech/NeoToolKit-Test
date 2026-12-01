@@ -37,7 +37,11 @@ CameraControls::CameraControls(wxWindow* parent,Actions actions):wxScrolledWindo
         fields_[i]=new wxTextCtrl(this,wxID_ANY,{},wxDefaultPosition,wxDefaultSize,wxTE_PROCESS_ENTER);box->Add(fields_[i],0,wxEXPAND|wxALL,5);
         fields_[i]->Bind(wxEVT_TEXT_ENTER,[this](wxCommandEvent&){try {preview();}catch(const std::exception& e){wxui::showError(this,e);}});
     }
-    apply_=new wxButton(this,wxID_ANY,"Apply camera to GIT");box->Add(apply_,0,wxEXPAND|wxALL,5);
+    auto* buttons=new wxBoxSizer(wxHORIZONTAL);
+    add_=new wxButton(this,wxID_ANY,"Add camera");apply_=new wxButton(this,wxID_ANY,"Apply camera to GIT");
+    buttons->Add(add_,0,wxALL,5);buttons->Add(apply_,0,wxALL,5);box->Add(buttons,0);
+    add_->SetToolTip("Create a camera at the selected object's position, or the area origin. The editor assigns an unused Camera ID.");
+    add_->Bind(wxEVT_BUTTON,[this](wxCommandEvent&){try {actions_.add();}catch(const std::exception& e){wxui::showError(this,e);}});
     auto* note=new wxStaticText(this,wxID_ANY,"Preview changes stay in this panel until Apply. Quaternion orientation is kept as authored; the engine adds Pitch and Height. FOV uses the viewport aspect. Clipping belongs to the preview/runtime, not GIT. Apply participates in module undo and export.");note->Wrap(FromDIP(240));box->Add(note,0,wxEXPAND|wxALL,6);
     camera_->Bind(wxEVT_CHOICE,[this](wxCommandEvent&){showCamera();actions_.select(cameras_.at(camera_->GetSelection()).sourceIndex);});
     through_->Bind(wxEVT_CHECKBOX,[this](wxCommandEvent&){try {preview();}catch(const std::exception& e){stopPreview();wxui::showError(this,e);}});
@@ -57,6 +61,7 @@ void CameraControls::load(const neogff::GffStruct* root,bool k2) {
         camera_->Append(wxString::Format("[%zu] Camera ID %d",i,camera.cameraId));cameras_.push_back(camera);
     }
     camera_->SetToolTip(k2?"K2 registry: 70 cameras; shots select the first matching Camera ID.":"K1 registry: 50 cameras; shots select the first matching Camera ID.");
+    add_->Enable(root&&cameras_.size()<(k2?70u:50u));
     camera_->SetSelection(selected>=0&&std::size_t(selected)<cameras_.size()?selected:cameras_.empty()?wxNOT_FOUND:0);
     if(cameras_.empty())stopPreview();
     showCamera();FitInside();

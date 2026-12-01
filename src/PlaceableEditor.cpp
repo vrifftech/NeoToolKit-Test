@@ -2,6 +2,7 @@
 #include "PlaceableEditor.hpp"
 #include "CreatureLists.hpp"
 #include "ItemListView.hpp"
+#include "ItemData.hpp"
 #include "ObjectPalette.hpp"
 #include "CreatureTooltips.hpp"
 #include "PlaceableTooltips.hpp"
@@ -22,6 +23,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <set>
 
 namespace neotoolkit {
 namespace {
@@ -176,6 +178,9 @@ ObjectEditor::ObjectEditor(wxWindow* parent,std::uint16_t type,Edit edit,Mutate 
         auto* tools=new wxBoxSizer(wxHORIZONTAL);
         addItem_=new wxButton(page,wxID_ANY,"Add item...");duplicateItem_=new wxButton(page,wxID_ANY,"Duplicate");removeItem_=new wxButton(page,wxID_ANY,"Remove");
         int action=0;for(auto* button:{addItem_,duplicateItem_,removeItem_}) {tools->Add(button,0,wxALL,4);button->Bind(wxEVT_BUTTON,[this,action](wxCommandEvent&){try {if(applyPending())changeInventory(action);}catch(const std::exception& e){wxui::showError(this,e);}});++action;}
+        editInventoryItem_=new wxButton(page,wxID_ANY,"Edit item...");tools->Add(editInventoryItem_,0,wxALL,4);
+        editInventoryItem_->SetToolTip("Open the selected item's properties. Full item records edit this container's copy; referenced items open their UTI template.");
+        editInventoryItem_->Bind(wxEVT_BUTTON,[this](wxCommandEvent&){try {if(applyPending())editItem_("ItemList\\"+std::to_string(inventory_->GetNextItem(-1,wxLIST_NEXT_ALL,wxLIST_STATE_SELECTED)));}catch(const std::exception& e){wxui::showError(this,e);}});
         addItem_->SetToolTip("Add a referenced UTI to this container. Starting quantity comes from the UTI's StackSize. Enable Has inventory to make its contents available.");
         duplicateItem_->SetToolTip("Add another copy of the selected inventory entry.");removeItem_->SetToolTip("Remove the selected entry without changing its UTI.");
         items->Add(tools,0);itemDescription_=new wxTextCtrl(page,wxID_ANY,{},wxDefaultPosition,FromDIP(wxSize(-1,180)),wxTE_MULTILINE|wxTE_READONLY);items->Add(itemDescription_,0,wxALL|wxEXPAND,4);
@@ -243,10 +248,11 @@ void ObjectEditor::open(const neogff::GffStruct& root,neomdl::ResourceResolver r
     neomdl::ResourceLoadScope loading(neomdl::resourceLoadJob());
     game_=game;tables_={std::move(resolver),{}};modelName_.clear();animation_.reset();canvas_->setDocument(nullptr);document_.reset();creatureKey_.clear();creatureState_.reset();creatureAppearance_.reset();
     if(type_==2027) {animationPicker_->Clear();animationPicker_->Disable();}
-    resourceErrors_.clear();loadChoices();if(lists_)lists_->setResources(tables_.resolver,game_);
+    resourceErrors_.clear();loadChoices();if(lists_) {lists_->setEmbedded(embedded_,editItem_);lists_->setResources(tables_.resolver,game_);}
     if(inventory_) {
         inventory_->setResources(tables_.resolver,session_?session_->installation()->tlkPath:std::filesystem::path{},game_);
-        inventoryKey_.clear();inventory_->clearItems();
+        inventoryKey_.clear();inventorySnapshot_.clear();inventory_->clearItems();
+        editInventoryItem_->Show(embedded_);addItem_->SetToolTip(embedded_?"Copy an item's properties into this placed container. Later edits affect only that embedded item.":"Add a referenced UTI to this container. Starting quantity comes from the UTI's StackSize.");
     }
     refresh(root);
 }
@@ -316,35 +322,50 @@ void ObjectEditor::refresh(const neogff::GffStruct& root) {
     Layout();
 }
 
+void ObjectEditor::refreshItems(const neomdl::ResourceResolver& resolver) {
+    inventory_->setResources(resolver,session_?session_->installation()->tlkPath:std::filesystem::path{},game_);
+    inventoryKey_.clear();inventorySnapshot_.clear();
+}
 void ObjectEditor::refreshInventory() {
     const auto* items=field<neogff::GffList>(*root_,"ItemList");std::vector<std::string> names;
-    if(items)for(const auto& item:items->allStructs()) {
-        const auto* reference=field<neogff::GffResRefField>(*item,"InventoryRes");names.push_back(reference?reference->GetString():"");
+    if(items)for(std::size_t i=0;i<items->count();++i) {
+        const auto* reference=field<neogff::GffResRefField>(*items->GetStruct(i),"InventoryRes");names.push_back(embedded_?"embedded_item_"+std::to_string(i):reference?reference->GetString():"");
     }
     addItem_->Enable(bool(session_));
-    if(names!=inventoryKey_||inventory_->GetItemCount()!=long(names.size())) {
+    std::vector<std::uint8_t> snapshot;
+    if(embedded_&&items) {neogff::GffModel model;model.newFile("UTP");model.gff().root()->AddField(items->Clone());snapshot=model.gff().SaveBytes();}
+    if(snapshot!=inventorySnapshot_||names!=inventoryKey_||inventory_->GetItemCount()!=long(names.size())) {
         const auto selected=inventory_->GetNextItem(-1,wxLIST_NEXT_ALL,wxLIST_STATE_SELECTED);
-        inventory_->clearItems();inventoryKey_=names;
-        for(const auto& name:names)inventory_->appendItem(name);
+        inventory_->clearItems();inventoryKey_=names;inventorySnapshot_=std::move(snapshot);
+        for(std::size_t i=0;i<names.size();++i) {if(embedded_)inventory_->appendItem(names[i],*items->GetStruct(i));else inventory_->appendItem(names[i]);}
         if(selected>=0&&selected<long(names.size()))inventory_->SetItemState(selected,wxLIST_STATE_SELECTED,wxLIST_STATE_SELECTED);
     }
     selectInventory(inventory_->GetNextItem(-1,wxLIST_NEXT_ALL,wxLIST_STATE_SELECTED));
 }
 void ObjectEditor::selectInventory(long index) {
     duplicateItem_->Enable(index>=0);removeItem_->Enable(index>=0);
+    editInventoryItem_->Enable(index>=0);
     itemDescription_->ChangeValue(index<0?wxString{}:wxui::toWx(inventory_->itemDetails(inventoryKey_.at(std::size_t(index)))));
 }
 void ObjectEditor::changeInventory(int action) {
     auto selected=inventory_->GetNextItem(-1,wxLIST_NEXT_ALL,wxLIST_STATE_SELECTED);std::string name;
     if(action==0) {
+        std::set<std::string> names;
+        for(const auto& item:session_->resources({2025}))names.insert(neomdl::resourceKey(item.resref));
+        if(auto mod=session_->modFolder())for(const auto* item:mod->resources(session_->moduleScope()?session_->moduleScope()->name:std::string{}))
+            if(item->type==2025)names.insert(neomdl::resourceKey(item->resref));
+        if(catalog_)for(const auto& item:catalog_->resources())if(item.type==2025)names.insert(neomdl::resourceKey(item.resref));
+        if(archive_)for(const auto& [key,item]:*archive_->members)if(key.second==2025)names.insert(key.first);
+        if(!directory_.empty())for(const auto& file:std::filesystem::directory_iterator(directory_))
+            if(file.is_regular_file()&&neomdl::resourceKey(neoshared::pathToUtf8(file.path().extension()))==".uti")names.insert(neomdl::resourceKey(neoshared::pathToUtf8(file.path().stem())));
         wxDialog dialog(this,wxID_ANY,"Add container item",wxDefaultPosition,FromDIP(wxSize(960,640)),wxDEFAULT_DIALOG_STYLE|wxRESIZE_BORDER);
-        auto* box=new wxBoxSizer(wxVERTICAL);auto* picker=new ObjectPalette(&dialog,true);picker->setResources(session_,catalog_,directory_);
+        auto* box=new wxBoxSizer(wxVERTICAL);auto* picker=new ObjectPalette(&dialog,true);
+        picker->setInventoryResources(session_,tables_.resolver,{names.begin(),names.end()});
         box->Add(picker,1,wxALL|wxEXPAND,6);box->Add(dialog.CreateButtonSizer(wxOK|wxCANCEL),0,wxALL|wxALIGN_RIGHT,6);dialog.SetSizer(box);
         auto* ok=static_cast<wxButton*>(dialog.FindWindow(wxID_OK));ok->SetLabel("Add item");ok->Disable();
         picker->Bind(EVT_BLUEPRINT_SELECTION_CHANGED,[picker,ok](wxCommandEvent&){ok->Enable(picker->selectedType()==2025);});
         if(dialog.ShowModal()!=wxID_OK)return;
         const auto filename=picker->selectedBlueprint().fileName;name=neomdl::resourceKey(filename.substr(0,filename.rfind('.')));
-        if(!tables_.resolver(name,2025))throw std::runtime_error("The selected UTI is outside this document's resources. Add it to the mod or choose an item available to this module first.");
     }
     mutate_([&](neogff::GffModel& model) {
         if(!model.gff().GetFieldByLabel("ItemList"))model.addField("","ItemList","List");
@@ -352,7 +373,14 @@ void ObjectEditor::changeInventory(int action) {
         if(action==2)items.DeleteStruct(unsigned(selected));
         else {
             auto item=action==1?items.GetStruct(std::size_t(selected))->Clone():std::make_unique<neogff::GffStruct>();
-            if(action==0)static_cast<neogff::GffStruct&>(*item).AddField(std::make_unique<neogff::GffResRefField>("InventoryRes",name));
+            if(action==0) {
+                if(embedded_) {
+                    neogff::GffFile file;file.LoadBytes(tables_.resolver(name,2025).value().bytes);item=file.root()->Clone();auto& record=static_cast<neogff::GffStruct&>(*item);record.typeid_=0;
+                    for(const auto* ref:{"EquippedRes","InventoryRes"})if(record.GetFieldByLabel(ref))record.DeleteField(ref);
+                }
+                else static_cast<neogff::GffStruct&>(*item).AddField(std::make_unique<neogff::GffResRefField>("InventoryRes",name));
+            }
+            if(embedded_)clearStoredObjectIds(static_cast<neogff::GffStruct&>(*item));
             items.AddStruct(std::unique_ptr<neogff::GffStruct>(static_cast<neogff::GffStruct*>(item.release())));selected=long(items.count())-1;
         }
         model.gff().dirty(true);

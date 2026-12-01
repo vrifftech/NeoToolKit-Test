@@ -20,7 +20,7 @@ public:
     explicit ShopPreview(wxWindow* parent,std::function<void(std::size_t)> selected);
     void load(const std::string& layout,const neomdl::ResourceResolver& resolver,
         const std::filesystem::path& talkTable,neomdl::model::GameVersion game);
-    void setStore(const neogff::GffStruct& store,const neomdl::ResourceResolver& resolver,int selected);
+    void setStore(const neogff::GffStruct& store,const neomdl::ResourceResolver& resolver,int selected,bool embedded=false);
     void selectInventory(int index) {selection_=index;descriptionScroll_=0;Refresh();}
     void setPlayerState(unsigned credits,int bonusMarkup,unsigned onHand) {credits_=credits;bonusMarkup_=bonusMarkup;onHand_=onHand;Refresh();}
     void clear();

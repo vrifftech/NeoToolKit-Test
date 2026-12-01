@@ -257,8 +257,8 @@ AreaControls::AreaControls(wxWindow* parent,Actions actions)
     reload->Bind(wxEVT_BUTTON,[this](wxCommandEvent&){resourcesChanged();});content[Map]->Insert(1,mapTools,0,wxEXPAND);
     mapStatus_=new wxStaticText(page[Map],wxID_ANY,"");content[Map]->Insert(2,mapStatus_,0,wxEXPAND|wxALL,5);
     overrides_=new wxStaticText(this,wxID_ANY,"");box->Add(overrides_,0,wxEXPAND|wxALL,5);
-    viewOverrides_=new wxButton(this,wxID_ANY,"View GIT overrides");box->Add(viewOverrides_,0,wxLEFT|wxRIGHT|wxBOTTOM,5);
-    viewOverrides_->SetToolTip("Open the loaded GIT's AreaProperties without changing the ARE.");
+    viewOverrides_=new wxButton(this,wxID_ANY,"Edit GIT settings...");box->Add(viewOverrides_,0,wxLEFT|wxRIGHT|wxBOTTOM,5);
+    viewOverrides_->SetToolTip("Edit area music, ambience and the effective GIT overrides without changing the ARE.");
     viewOverrides_->Bind(wxEVT_BUTTON,[this](wxCommandEvent&){if(applyPending())actions_.viewOverrides();});
     SetSizer(box);Bind(wxEVT_TIMER,[this](wxTimerEvent&){tickMap();},mapTimer_.GetId());
     mapTimer_.Start(100);load(nullptr,true);enablePreview(false);
@@ -305,8 +305,8 @@ void AreaControls::load(const neogff::GffModel* model,bool k2,const std::string&
         const auto type=std::string(field)=="Unescapable"||std::string(field)=="StealthXPEnabled"?neogff::FIELD_TYPE_BYTE:neogff::FIELD_TYPE_DWORD;
         if(entry->fieldtype==type) {if(!overridden.empty())overridden+=", ";overridden+=field;}
     }
-    overrides_->SetLabel(overridden.empty()?wxString{}:wxui::toWx("GIT overrides: "+overridden+". Edit these in the GIT to change the effective module values."));
-    overrides_->Wrap(FromDIP(325));overrides_->Show(!overridden.empty());viewOverrides_->Show(!overridden.empty());Layout();
+    overrides_->SetLabel(overridden.empty()?wxString{}:wxui::toWx("GIT overrides: "+overridden+". Edit GIT settings to change the effective module values."));
+    overrides_->Wrap(FromDIP(325));overrides_->Show(!overridden.empty());viewOverrides_->Show(git!=nullptr);Layout();
 }
 void AreaControls::refreshRooms() {
     const auto index=rooms_->GetSelection();rooms_->Clear();const auto* entries=list(record(Scope::Root),"Rooms");

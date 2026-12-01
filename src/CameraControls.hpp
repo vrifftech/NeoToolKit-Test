@@ -22,6 +22,7 @@ public:
         std::function<void(std::size_t)> select;
         std::function<void(std::optional<neomdl::AreaCameraRecord>)> preview;
         std::function<void(const neomdl::AreaCameraRecord&)> edit;
+        std::function<void()> add;
     };
     CameraControls(wxWindow* parent,Actions actions);
     void load(const neogff::GffStruct* root,bool k2);
@@ -40,7 +41,7 @@ private:
     wxCheckBox* through_{};
     wxSlider* fov_{};
     std::array<wxTextCtrl*,7> fields_{};
-    wxButton* apply_{};
+    wxButton* apply_{};wxButton* add_{};
     bool previewEnabled_{};
 };
 

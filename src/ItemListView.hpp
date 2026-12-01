@@ -16,10 +16,11 @@ public:
     void clearItems();
     const std::string& itemName(const std::string& resref);
     long appendItem(const std::string& resref,bool infinite=false);
+    long appendItem(const std::string& key,const neogff::GffStruct& item,bool infinite=false);
     std::string itemDetails(const std::string& resref,bool infinite=false);
 private:
-    struct Item {ItemData data;int image{-1};std::string error;};
-    const Item& read(const std::string& resref);
+    struct Item {ItemData data;int image{-1};std::string error,origin;};
+    const Item& read(const std::string& resref,const neogff::GffStruct* embedded=nullptr);
     neomdl::ResourceResolver resolver_;
     neotlk::TlkLookup tlk_;
     std::unique_ptr<ItemReader> reader_;

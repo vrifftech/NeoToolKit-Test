@@ -3,6 +3,7 @@
 #include "NeoWxUi.hpp"
 #include <gff/Common.hpp>
 #include <wx/choice.h>
+#include <wx/collpane.h>
 #include <wx/button.h>
 #include <wx/dataobj.h>
 #include <wx/listctrl.h>
@@ -19,6 +20,8 @@ namespace neotoolkit {
 wxDEFINE_EVENT(EVT_OBJECT_PLACEMENT_MODE,wxCommandEvent);
 wxDEFINE_EVENT(EVT_TRIGGER_POLYGON_REQUESTED,wxCommandEvent);
 wxDEFINE_EVENT(EVT_BLUEPRINT_SELECTION_CHANGED,wxCommandEvent);
+wxDEFINE_EVENT(EVT_BLUEPRINT_NEW,wxCommandEvent);
+wxDEFINE_EVENT(EVT_BLUEPRINT_EDIT,wxCommandEvent);
 namespace {
 wxDataFormat blueprintFormat() {return wxDataFormat("application/x-neotoolkit-blueprint");}
 std::vector<std::uint16_t> objectTypes() {
@@ -73,24 +76,28 @@ ObjectPalette::ObjectPalette(wxWindow* parent,bool inventory):wxPanel(parent),in
     summary_=new wxStaticText(this,wxID_ANY,"Choose Game resources to browse templates.");
     box->Add(summary_,0,wxEXPAND|wxALL,5);
     auto* placement=new wxPanel(this);auto* placementBox=new wxBoxSizer(wxVERTICAL);
-    surface_=new wxChoice(placement,wxID_ANY);surface_->Append("Place on surface");surface_->Append("Place on height plane");surface_->SetSelection(0);
-    placementBox->Add(surface_,0,wxEXPAND|wxLEFT|wxRIGHT|wxBOTTOM,5);
+    auto* settings=new wxCollapsiblePane(placement,wxID_ANY,"Placement settings");
+    auto* settingsBox=new wxBoxSizer(wxVERTICAL);auto* settingsPage=settings->GetPane();
+    surface_=new wxChoice(settingsPage,wxID_ANY);surface_->Append("Place on surface");surface_->Append("Place on height plane");surface_->SetSelection(0);
+    settingsBox->Add(surface_,0,wxEXPAND|wxLEFT|wxRIGHT|wxBOTTOM,5);
     auto* options=new wxFlexGridSizer(2,4,5);options->AddGrowableCol(1);
-    options->Add(new wxStaticText(placement,wxID_ANY,"Heading (degrees)"),0,wxALIGN_CENTER_VERTICAL);
-    heading_=new wxTextCtrl(placement,wxID_ANY,"0");options->Add(heading_,1,wxEXPAND);
-    heightLabel_=new wxStaticText(placement,wxID_ANY,"Z offset");options->Add(heightLabel_,0,wxALIGN_CENTER_VERTICAL);
-    height_=new wxTextCtrl(placement,wxID_ANY,"0");options->Add(height_,1,wxEXPAND);
-    options->Add(new wxStaticText(placement,wxID_ANY,"Footprint size"),0,wxALIGN_CENTER_VERTICAL);
-    triggerSize_=new wxTextCtrl(placement,wxID_ANY,"2");options->Add(triggerSize_,1,wxEXPAND);
-    placementBox->Add(options,0,wxEXPAND|wxALL,5);
+    options->Add(new wxStaticText(settingsPage,wxID_ANY,"Heading (degrees)"),0,wxALIGN_CENTER_VERTICAL);
+    heading_=new wxTextCtrl(settingsPage,wxID_ANY,"0");options->Add(heading_,1,wxEXPAND);
+    heightLabel_=new wxStaticText(settingsPage,wxID_ANY,"Z offset");options->Add(heightLabel_,0,wxALIGN_CENTER_VERTICAL);
+    height_=new wxTextCtrl(settingsPage,wxID_ANY,"0");options->Add(height_,1,wxEXPAND);
+    options->Add(new wxStaticText(settingsPage,wxID_ANY,"Footprint size"),0,wxALIGN_CENTER_VERTICAL);
+    triggerSize_=new wxTextCtrl(settingsPage,wxID_ANY,"2");options->Add(triggerSize_,1,wxEXPAND);
+    settingsBox->Add(options,0,wxEXPAND|wxALL,5);settingsPage->SetSizer(settingsBox);
+    placementBox->Add(settings,0,wxEXPAND|wxALL,5);
+    settings->Bind(wxEVT_COLLAPSIBLEPANE_CHANGED,[this](wxCollapsiblePaneEvent&){Layout();});
     place_=new wxToggleButton(placement,wxID_ANY,"Click map to place");placementBox->Add(place_,0,wxEXPAND|wxLEFT|wxRIGHT|wxBOTTOM,5);
     draw_=new wxButton(placement,wxID_ANY,"Draw polygon footprint");placementBox->Add(draw_,0,wxEXPAND|wxLEFT|wxRIGHT|wxBOTTOM,5);
     placement->SetSizer(placementBox);box->Add(placement,0,wxEXPAND);placement->Show(!inventory_);
     draw_->Bind(wxEVT_BUTTON,[this](wxCommandEvent&){
         wxCommandEvent event(EVT_TRIGGER_POLYGON_REQUESTED,GetId());event.SetEventObject(this);ProcessWindowEvent(event);
     });
-    auto* hint=new wxStaticText(this,wxID_ANY,inventory_?"Choose an item template, then Add item.":"Drag a template onto the map, or enable click placement. Esc cancels.");
-    hint->Wrap(FromDIP(220));box->Add(hint,0,wxEXPAND|wxLEFT|wxRIGHT|wxBOTTOM,5);
+    hint_=new wxStaticText(this,wxID_ANY,inventory_?"Choose an item template, then Add item.":"Drag a template onto the map, or enable click placement. Esc cancels.");
+    hint_->Wrap(FromDIP(220));box->Add(hint_,0,wxEXPAND|wxLEFT|wxRIGHT|wxBOTTOM,5);
     SetSizer(box);
     scope_->Bind(wxEVT_CHOICE,[this](wxCommandEvent&){
         try {selectScope();}catch(const std::exception& e){wxui::showError(this,e);}
@@ -98,7 +105,7 @@ ObjectPalette::ObjectPalette(wxWindow* parent,bool inventory):wxPanel(parent),in
     kind_->Bind(wxEVT_CHOICE,[this](wxCommandEvent&){filter();});
     view_->Bind(wxEVT_CHOICE,[this](wxCommandEvent&){
         const bool categories=view_->GetSelection()==1;
-        category_->Show(categories);kind_->Show(!categories&&!inventory_);
+        category_->Show(categories);kind_->Show(!categories&&!inventory_&&types_.empty());
         if(categories)rebuildCategories();
         Layout();filter();
     });
@@ -118,7 +125,11 @@ ObjectPalette::ObjectPalette(wxWindow* parent,bool inventory):wxPanel(parent),in
 }
 
 void ObjectPalette::setResources(std::shared_ptr<neomdl::GameResourceSession> session,
-    std::shared_ptr<neoshared::bif::LooseArchiveCatalog> catalog,std::filesystem::path directory) {
+    std::shared_ptr<neoshared::bif::LooseArchiveCatalog> catalog,std::filesystem::path directory,
+    std::function<neomdl::ResourceResolver()> workingResources,
+    std::function<std::vector<neomdl::GameResourceEntry>()> workingTemplates) {
+    inventoryResources_={};
+    workingResources_=std::move(workingResources);workingTemplates_=std::move(workingTemplates);
     active_=std::move(session);selected_=active_;catalog_=std::move(catalog);directory_=std::move(directory);
     archiveResources_=neomdl::archiveResources(catalog_);
     scopes_.clear();scope_->Clear();scope_->Append(active_->moduleScope()?"Current module + game files":"Game files");
@@ -127,10 +138,22 @@ void ObjectPalette::setResources(std::shared_ptr<neomdl::GameResourceSession> se
     }
     scope_->SetSelection(0);scope_->Enable();kind_->Enable();search_->Enable();view_->Enable();rebuild();
 }
+void ObjectPalette::setInventoryResources(std::shared_ptr<neomdl::GameResourceSession> session,
+    neomdl::ResourceResolver resolver,const std::vector<std::string>& names) {
+    workingResources_={};workingTemplates_={};
+    active_=std::move(session);selected_=active_;inventoryResources_=std::move(resolver);
+    scopes_.clear();scope_->Clear();scope_->Append("Current document resources");scope_->SetSelection(0);scope_->Disable();
+    blueprints_.clear();for(const auto& name:names)blueprints_.push_back({name,2025,"Current document resources"});
+    itemList_->setResources(inventoryResources_,selected_->installation()->tlkPath,
+        selected_->installation()->id=="kotor2"?neomdl::model::GameVersion::Kotor2:neomdl::model::GameVersion::Kotor1);
+    palettes_.reset();categories_.clear();category_->Clear();search_->Enable();view_->Enable();
+    if(view_->GetSelection()==1)rebuildCategories();
+    filter();
+}
 void ObjectPalette::clear() {
     stopPlacing();active_.reset();selected_.reset();blueprints_.clear();scopes_.clear();
     palettes_.reset();categories_.clear();category_->Clear();view_->Disable();
-    archiveResources_={};
+    archiveResources_={};inventoryResources_={};workingResources_={};workingTemplates_={};
     entries_->DeleteAllItems();scope_->Clear();scope_->Disable();kind_->Disable();search_->Disable();
     summary_->SetLabel("Choose Game resources to browse templates.");setPlacementEnabled(false);
 }
@@ -162,12 +185,32 @@ void ObjectPalette::rebuild() {
     if(auto mod=selected_->modFolder())for(const auto* entry:mod->resources(selected_->moduleScope()?selected_->moduleScope()->name:std::string{}))
         if(std::find(types.begin(),types.end(),entry->type)!=types.end())entries.insert_or_assign({neomdl::resourceKey(entry->resref),entry->type},neomdl::GameResourceEntry{entry->resref,entry->type,"Mod folder: "+neoshared::pathToUtf8(mod->root())});
     for(auto& entry:selected_->resources(types))entries.emplace(std::make_pair(entry.resref,entry.type),std::move(entry));
+    if(scope_->GetSelection()==0&&workingTemplates_)for(auto& entry:workingTemplates_())
+        if(std::find(types.begin(),types.end(),entry.type)!=types.end())entries.insert_or_assign({entry.resref,entry.type},std::move(entry));
     blueprints_.clear();for(auto& [key,entry]:entries)blueprints_.push_back(std::move(entry));
     if(inventory_)itemList_->setResources(selectedResources(),neoshared::game::findExistingPathCaseInsensitive(selected_->installation()->installPath/"dialog.tlk"),
         selected_->installation()->id=="kotor2"?neomdl::model::GameVersion::Kotor2:neomdl::model::GameVersion::Kotor1);
     palettes_.reset();
     if(view_->GetSelection()==1)rebuildCategories();
     filter();
+}
+void ObjectPalette::refreshResources() {
+    if(!selected_)return;
+    const auto row=entries_->GetNextItem(-1,wxLIST_NEXT_ALL,wxLIST_STATE_SELECTED);
+    const auto selected=row==-1?neomdl::GameResourceEntry{}:blueprints_.at(entries_->GetItemData(row));
+    const auto category=category_->GetSelection()>0?categories_.at(category_->GetSelection()):neoitp::Path{};
+    const bool wasPlacing=placing();rebuild();
+    if(view_->GetSelection()==1&&!category.empty()) {
+        const auto found=std::find(categories_.begin(),categories_.end(),category);
+        if(found!=categories_.end()) {category_->SetSelection(int(found-categories_.begin()));filter();}
+    }
+    for(long i=0;i<entries_->GetItemCount();++i) {
+        const auto& entry=blueprints_.at(entries_->GetItemData(i));
+        if(entry.resref==selected.resref&&entry.type==selected.type) {
+            entries_->SetItemState(i,wxLIST_STATE_SELECTED,wxLIST_STATE_SELECTED);entries_->EnsureVisible(i);
+            place_->SetValue(wasPlacing);placementModeChanged();break;
+        }
+    }
 }
 void ObjectPalette::rebuildCategories() {
     if(!palettes_) {
@@ -183,6 +226,7 @@ void ObjectPalette::rebuildCategories() {
     }
     std::map<neoitp::Path,std::size_t> counts;
     for(const auto& entry:blueprints_) {
+        if(requiredType_&&entry.type!=*requiredType_)continue;
         neoitp::Path prefix;
         for(const auto& part:palettes_->category(entry.type,entry.resref)) {
             prefix.push_back(part);++counts[prefix];
@@ -197,13 +241,61 @@ void ObjectPalette::rebuildCategories() {
     }
     category_->SetSelection(0);
 }
+void ObjectPalette::setPickerMode(const std::string& hint) {
+    place_->GetParent()->Hide();hint_->SetLabel(wxui::toWx(hint));Layout();
+}
+void ObjectPalette::setPaintPalette() {
+    auto* buttons=new wxGridSizer(3,3,3);
+    for(std::size_t i=0;i<kObjectKinds.size();++i) {
+        auto* button=new wxToggleButton(this,wxID_ANY,kObjectKinds[i].label,wxDefaultPosition,wxDefaultSize,wxBU_EXACTFIT);
+        button->SetToolTip(wxString("Paint ")+kObjectKinds[i].label);buttons->Add(button,0,wxEXPAND);types_.push_back(button);
+        button->Bind(wxEVT_TOGGLEBUTTON,[this,i](wxCommandEvent&){
+            kind_->SetSelection(int(i)+1);
+            for(std::size_t n=0;n<types_.size();++n)types_[n]->SetValue(n==i);
+            filter();focusSearch();
+        });
+    }
+    GetSizer()->Insert(0,buttons,0,wxEXPAND|wxALL,5);kind_->Hide();kind_->SetSelection(1);types_.front()->SetValue(true);
+    auto* actions=new wxBoxSizer(wxHORIZONTAL);
+    new_=new wxButton(this,wxID_ANY,"New blueprint...");edit_=new wxButton(this,wxID_ANY,"Edit properties...");
+    actions->Add(new_,0,wxRIGHT,5);actions->Add(edit_,0);
+    GetSizer()->Insert(1,actions,0,wxLEFT|wxRIGHT|wxBOTTOM,5);
+    new_->Bind(wxEVT_BUTTON,[this](wxCommandEvent&){wxCommandEvent event(EVT_BLUEPRINT_NEW,GetId());event.SetEventObject(this);ProcessWindowEvent(event);});
+    edit_->Bind(wxEVT_BUTTON,[this](wxCommandEvent&){wxCommandEvent event(EVT_BLUEPRINT_EDIT,GetId());event.SetEventObject(this);ProcessWindowEvent(event);});
+    entries_->Bind(wxEVT_LIST_ITEM_ACTIVATED,[this](wxListEvent&){
+        if(place_->IsEnabled()) {place_->SetValue(true);placementModeChanged();}
+    });
+    hint_->SetLabel("Double-click a template to paint copies. Alt-drag orbits. Esc or right-click stops painting.");hint_->Wrap(FromDIP(290));
+    filter();Layout();
+}
+std::uint16_t ObjectPalette::paintType() const {return kObjectKinds.at(kind_->GetSelection()-1).type;}
+void ObjectPalette::selectBlueprint(const std::string& resref,std::uint16_t type) {
+    // Reveal newly created templates even when a prior search/category excludes them.
+    scope_->SetSelection(0);search_->ChangeValue({});
+    const auto index=std::size_t(std::find_if(kObjectKinds.begin(),kObjectKinds.end(),[type](const auto& k){return k.type==type;})-kObjectKinds.begin());
+    kind_->SetSelection(int(index)+1);for(std::size_t i=0;i<types_.size();++i)types_[i]->SetValue(i==index);
+    selectScope();
+    for(long row=0;row<entries_->GetItemCount();++row) {
+        const auto& entry=blueprints_.at(entries_->GetItemData(row));
+        if(entry.type==type&&neomdl::resourceKey(entry.resref)==neomdl::resourceKey(resref)) {
+            entries_->SetItemState(row,wxLIST_STATE_SELECTED|wxLIST_STATE_FOCUSED,wxLIST_STATE_SELECTED|wxLIST_STATE_FOCUSED);entries_->EnsureVisible(row);break;
+        }
+    }
+}
+void ObjectPalette::focusSearch() {search_->SetFocus();}
+void ObjectPalette::restrictType(std::uint16_t type) {
+    requiredType_=type;const auto kind=std::find_if(kObjectKinds.begin(),kObjectKinds.end(),[&](const auto& kind){return kind.type==type;});
+    kind_->SetSelection(int(kind-kObjectKinds.begin())+1);kind_->Disable();
+    setPickerMode("Choose a template, then Use template.");filter();
+}
 void ObjectPalette::filter() {
     stopPlacing();entries_->Freeze();entries_->DeleteAllItems();
     const auto term=search_->GetValue().Lower();const auto kind=kind_->GetSelection();
     const bool itp=view_->GetSelection()==1;
     for(std::size_t i=0;i<blueprints_.size();++i) {
         const auto& entry=blueprints_[i];
-        if(!itp&&kind>0&&entry.type!=kObjectKinds.at(kind-1).type)continue;
+        if(requiredType_&&entry.type!=*requiredType_)continue;
+        if((!itp||!types_.empty())&&kind>0&&entry.type!=kObjectKinds.at(kind-1).type)continue;
         std::string paletteText;
         if(itp&&palettes_) {
             const auto path=palettes_->category(entry.type,entry.resref);
@@ -231,6 +323,8 @@ void ObjectPalette::filter() {
     selectionChanged();
 }
 void ObjectPalette::selectionChanged() {
+    if(edit_)edit_->Enable(selectedType().has_value());
+    if(!selectedType()&&placing())stopPlacing();
     if(inventory_) {
         const auto row=entries_->GetNextItem(-1,wxLIST_NEXT_ALL,wxLIST_STATE_SELECTED);
         if(row==-1)itemDetails_->ChangeValue("Select an item to see its description and properties.");
@@ -239,8 +333,10 @@ void ObjectPalette::selectionChanged() {
     wxCommandEvent event(EVT_BLUEPRINT_SELECTION_CHANGED,GetId());event.SetEventObject(this);ProcessWindowEvent(event);
 }
 neomdl::ResourceResolver ObjectPalette::selectedResources() const {
+    if(inventoryResources_)return inventoryResources_;
     auto resolve=selected_->resolver();
     if(scope_->GetSelection()!=0)return resolve;
+    if(workingResources_)return workingResources_();
     auto local=directory_.empty()?neomdl::ResourceResolver{}:neomdl::directoryResources(directory_);
     return [archives=archiveResources_,local,resolve,mod=selected_->modFolder(),module=selected_->moduleScope()?selected_->moduleScope()->name:std::string{}](const std::string& name,std::uint16_t type)->std::optional<neoshared::ResourceDocument> {
         if(mod&&mod->shadows(name,type,module))return mod->resolve(name,type,module,neomdl::resourceLoadJob());
@@ -258,13 +354,18 @@ ObjectPlacementOptions ObjectPalette::placementOptions() const {
     options.heading=neogff::ParseFloatDecimal(wxui::toStd(heading_->GetValue()));
     const auto height=neogff::ParseFloatDecimal(wxui::toStd(height_->GetValue()));
     if(surface_->GetSelection()==0)options.zOffset=height;else options.planeZ=height;
-    if(triggerSize_->IsEnabled())options.triggerSize=neogff::ParseFloatDecimal(wxui::toStd(triggerSize_->GetValue()));
+    if(triggerSize_->IsEnabled()) {
+        options.triggerSize=neogff::ParseFloatDecimal(wxui::toStd(triggerSize_->GetValue()));
+        if(options.triggerSize<=0)throw std::invalid_argument("Footprint size must be greater than zero.");
+    }
     return options;
 }
 void ObjectPalette::setPlacementEnabled(bool enabled) {
     placementEnabled_=enabled;
+    if(new_)new_->Enable(bool(active_));
     const auto row=entries_->GetNextItem(-1,wxLIST_NEXT_ALL,wxLIST_STATE_SELECTED);
     place_->Enable(enabled&&row!=-1);
+    if(!types_.empty())place_->SetLabel(wxString("Paint ")+kindFor(paintType()).label);
     const auto type=selectedType();const bool polygon=type==2032||type==2040;
     triggerSize_->Enable(polygon);draw_->Enable(enabled&&polygon);
     heading_->SetToolTip(type==2040?"Rotate the encounter footprint. K2 also uses this for the initial spawn facing; K1 ignores spawn facing.":"Heading in degrees about the world Z axis.");

@@ -56,7 +56,7 @@ BlueprintPanel::BlueprintPanel(wxWindow* parent,Actions actions)
     itemProperties_=new ItemProperties(details_,actions_.mutate,[this]{return applyPending();});detailsBox->Add(itemProperties_,0,wxEXPAND);
     stockPage_=new wxPanel(details_);auto* stocks=new wxBoxSizer(wxVERTICAL);
     auto* stockTitle=new wxStaticText(stockPage_,wxID_ANY,"Shop inventory");stockTitle->SetFont(stockTitle->GetFont().Bold());stocks->Add(stockTitle,0,wxALL,6);
-    stockTitle->SetToolTip("Starting stock loads each row's UTI, including its initial stack size. Duplicate stock adds another copy. Trading changes the merchant's live inventory, saved in the area's GIT. Infinite belongs to this store entry.");
+    stockTitle->SetToolTip("Stock entries reference a UTI or contain item data in a GIT store. Duplicate stock adds another copy. Infinite belongs to this store entry.");
     stock_=new ItemListView(stockPage_,true);stock_->SetMinSize(FromDIP(wxSize(-1,180)));stocks->Add(stock_,1,wxEXPAND|wxALL,5);
     auto* row=new wxWrapSizer(wxHORIZONTAL,wxREMOVE_LEADING_SPACES);add_=new wxButton(stockPage_,wxID_ANY,"Add item...");duplicate_=new wxButton(stockPage_,wxID_ANY,"Duplicate stock");remove_=new wxButton(stockPage_,wxID_ANY,"Remove");itemFields_=new wxButton(stockPage_,wxID_ANY,"Edit UTI fields");
     for(auto* b:{add_,duplicate_,remove_,itemFields_})row->Add(b,0,wxALL,3);
@@ -68,7 +68,7 @@ BlueprintPanel::BlueprintPanel(wxWindow* parent,Actions actions)
     infinite_->Bind(wxEVT_CHECKBOX,[this,action](wxCommandEvent&){action(StockAction::Infinite,infinite_->GetValue());});
     stock_->Bind(wxEVT_LIST_ITEM_SELECTED,[this](wxListEvent& e){selectStock(int(e.GetIndex()));});
     stock_->Bind(wxEVT_LIST_ITEM_DESELECTED,[this](wxListEvent&){selectStock(-1);});
-    itemFields_->Bind(wxEVT_BUTTON,[this](wxCommandEvent&){try {const auto i=stock_->GetNextItem(-1,wxLIST_NEXT_ALL,wxLIST_STATE_SELECTED);actions_.itemFields(inventory(*root_)->GetStruct(std::size_t(i))->GetFieldByLabel("InventoryRes")->GetString(),2025);}catch(const std::exception& e){wxui::showError(this,e);}});
+    itemFields_->Bind(wxEVT_BUTTON,[this](wxCommandEvent&){try {if(!applyPending())return;const auto i=stock_->GetNextItem(-1,wxLIST_NEXT_ALL,wxLIST_STATE_SELECTED);if(embedded_)actions_.embeddedItem("ItemList\\"+std::to_string(i));else actions_.itemFields(inventory(*root_)->GetStruct(std::size_t(i))->GetFieldByLabel("InventoryRes")->GetString(),2025);}catch(const std::exception& e){wxui::showError(this,e);}});
     previews_=new wxPanel(split);auto* previewsBox=new wxBoxSizer(wxVERTICAL);previews_->SetSizer(previewsBox);
     previewPage_=new wxPanel(previews_);auto* previewBox=new wxBoxSizer(wxVERTICAL);
     auto* buyTitle=new wxStaticText(previewPage_,wxID_ANY,"Player buy-page preview");previewBox->Add(buyTitle,0,wxALL,4);
@@ -185,11 +185,12 @@ void BlueprintPanel::open(std::uint16_t type,neomdl::model::GameVersion game,con
             if(object_) {object_->clear();GetSizer()->Detach(object_);object_->Destroy();}
             object_=createBlueprintControls(this,type,actions_.edit,actions_.mutate);GetSizer()->Add(object_,1,wxEXPAND|wxALL,4);
         }
-        object_->setResourceContext(session_,catalog_,directory_);object_->Show();object_->Enable();object_->open(root,resolver,game);
+        object_->setEmbedded(embedded_,actions_.embeddedItem);object_->setResourceContext(session_,catalog_,directory_);object_->Show();object_->Enable();object_->open(root,resolver,game);
     } else if(object_) {object_->clear();object_->Hide();}
     itemProperties_->Show(type==2025);
     if(type==2025)itemProperties_->setResources(resolver,session_?session_->installation()->tlkPath:std::filesystem::path{},game);
     const bool store=type==2051,item=type==2025;stockPage_->Show(store);previewPage_->Show(store);itemPreview_->Show(item);
+    itemFields_->SetLabel(embedded_?"Edit item...":"Edit UTI fields");
     if(store)stock_->setResources(resolver,session_?neoshared::game::findExistingPathCaseInsensitive(session_->installation()->installPath/"dialog.tlk"):std::filesystem::path{},game);
     if(!store&&!item&&split_->IsSplit())split_->Unsplit(previews_);
     if((store||item)&&!split_->IsSplit()) {previews_->Show();split_->SplitVertically(details_,previews_,FromDIP(400));}
@@ -201,6 +202,7 @@ void BlueprintPanel::open(std::uint16_t type,neomdl::model::GameVersion game,con
 void BlueprintPanel::refresh(const neogff::GffStruct& root,neomdl::ResourceResolver resolver,bool itemsChanged) {
     root_=&root;resolver_=std::move(resolver);
     if(type_!=2051&&type_!=2025) {
+        if(type_==2044&&itemsChanged)static_cast<ObjectEditor*>(object_)->refreshItems(resolver_);
         if(type_==2027&&itemsChanged)object_->open(root,resolver_,game_);else object_->refresh(root,resolver_);
         return;
     }
@@ -230,10 +232,10 @@ void BlueprintPanel::refresh(const neogff::GffStruct& root,neomdl::ResourceResol
         }
     }
     const auto selected=stock_->GetNextItem(-1,wxLIST_NEXT_ALL,wxLIST_STATE_SELECTED);stock_->clearItems();
-    if(type_==2051)if(const auto* list=inventory(root))for(std::size_t i=0;i<list->count();++i) {const auto& item=*list->GetStruct(i);const auto* ref=item.GetFieldByLabel("InventoryRes");const auto* flag=static_cast<const neogff::GffByteField*>(item.GetFieldByLabel("Infinite"));stock_->appendItem(ref?ref->GetString():"(missing InventoryRes)",flag&&flag->value);}
+    if(type_==2051)if(const auto* list=inventory(root))for(std::size_t i=0;i<list->count();++i) {const auto& item=*list->GetStruct(i);const auto* ref=item.GetFieldByLabel("InventoryRes");const auto* flag=static_cast<const neogff::GffByteField*>(item.GetFieldByLabel("Infinite"));if(embedded_)stock_->appendItem("embedded_item_"+std::to_string(i),item,flag&&flag->value);else stock_->appendItem(ref?ref->GetString():"(missing InventoryRes)",flag&&flag->value);}
     if(selected>=0&&selected<stock_->GetItemCount())stock_->SetItemState(selected,wxLIST_STATE_SELECTED,wxLIST_STATE_SELECTED);
     selectStock(selected<stock_->GetItemCount()?int(selected):-1);
-    if(type_==2051)try {preview_->setStore(root,resolver_,int(selected));}catch(const std::exception& e){preview_->clear();previewStatus_->SetLabel(wxui::toWx(e.what()));previewStatus_->Show();previewPage_->Layout();}
+    if(type_==2051)try {preview_->setStore(root,resolver_,int(selected),embedded_);}catch(const std::exception& e){preview_->clear();previewStatus_->SetLabel(wxui::toWx(e.what()));previewStatus_->Show();previewPage_->Layout();}
     if(type_==2025) {itemProperties_->refresh(root);properties_->Layout();details_->Layout();details_->FitInside();itemPreview_->refreshItem();}
 }
 bool BlueprintPanel::commit(std::size_t index) {
@@ -251,9 +253,9 @@ bool BlueprintPanel::commit(std::size_t index) {
 }
 void BlueprintPanel::selectStock(int index) {
     const bool selected=index>=0;duplicate_->Enable(selected);remove_->Enable(selected);infinite_->Enable(selected);
-    const auto* item=selected?inventory(*root_)->GetStruct(index):nullptr;const auto* ref=item?item->GetFieldByLabel("InventoryRes"):nullptr;itemFields_->Enable(ref&&!ref->GetString().empty());
+    const auto* item=selected?inventory(*root_)->GetStruct(index):nullptr;const auto* ref=item?item->GetFieldByLabel("InventoryRes"):nullptr;itemFields_->Enable(embedded_?selected:ref&&!ref->GetString().empty());
     const auto* flag=item?static_cast<const neogff::GffByteField*>(item->GetFieldByLabel("Infinite")):nullptr;infinite_->SetValue(flag&&flag->value);
-    stock_->SetToolTip(ref?wxui::toWx(stock_->itemDetails(ref->GetString(),flag&&flag->value)):wxString{});
+    stock_->SetToolTip(selected&&(embedded_||ref)?wxui::toWx(stock_->itemDetails(embedded_?"embedded_item_"+std::to_string(index):ref->GetString(),flag&&flag->value)):wxString{});
     preview_->selectInventory(index);
 }
 void BlueprintPanel::addItem() {
@@ -267,7 +269,7 @@ void BlueprintPanel::loadPreview() {
         neomdl::ResourceLoadScope loading(neomdl::resourceLoadJob());
         const auto& install=*session_->installation();const auto path=neoshared::game::findExistingPathCaseInsensitive(install.installPath/"dialog.tlk");
         const auto game=neoshared::game::gameIdFromString(install.id).value()==neoshared::game::GameId::Kotor1?neomdl::model::GameVersion::Kotor1:neomdl::model::GameVersion::Kotor2;
-        preview_->load(game==neomdl::model::GameVersion::Kotor1?"store":"store_p",resolver_,path,game);preview_->setStore(*root_,resolver_,int(stock_->GetNextItem(-1,wxLIST_NEXT_ALL,wxLIST_STATE_SELECTED)));
+        preview_->load(game==neomdl::model::GameVersion::Kotor1?"store":"store_p",resolver_,path,game);preview_->setStore(*root_,resolver_,int(stock_->GetNextItem(-1,wxLIST_NEXT_ALL,wxLIST_STATE_SELECTED)),embedded_);
         previewStatus_->Hide();
     } catch(const std::exception& e){preview_->clear();previewStatus_->SetLabel(wxui::toWx(e.what()));previewStatus_->Show();wxui::showError(this,e);}
     previewPage_->Layout();
@@ -285,9 +287,9 @@ void BlueprintPanel::selectInventory(std::size_t index) {stock_->SetItemState(lo
 
 BlueprintEditor::BlueprintEditor(wxWindow* parent,Actions actions)
     :wxDialog(parent,wxID_ANY,"Blueprint",wxDefaultPosition,parent->FromDIP(wxSize(1120,720)),wxDEFAULT_DIALOG_STYLE|wxRESIZE_BORDER) {
-    auto fields=std::move(actions.fields);actions.fields=[this,fields=std::move(fields)]{Hide();fields();};
+    auto fields=std::move(actions.fields);actions.fields=[this,fields=std::move(fields)]{clear();fields();};
     panel_=new BlueprintPanel(this,std::move(actions));auto* box=new wxBoxSizer(wxVERTICAL);box->Add(panel_,1,wxEXPAND);SetSizer(box);
-    Bind(wxEVT_CLOSE_WINDOW,[this](wxCloseEvent& event){if(applyPending())Hide();event.Veto();});
+    Bind(wxEVT_CLOSE_WINDOW,[this](wxCloseEvent& event){if(applyPending())clear();event.Veto();});
 }
 void BlueprintEditor::open(std::uint16_t type,neomdl::model::GameVersion game,const std::string& title,const neogff::GffStruct& root,
     neomdl::ResourceResolver resolver,std::shared_ptr<neomdl::GameResourceSession> session,
