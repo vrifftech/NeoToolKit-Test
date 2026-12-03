@@ -1440,7 +1440,7 @@ void ModuleEditor::commonProperties() {
     auto* box=new wxBoxSizer(wxVERTICAL);box->Add(new wxStaticText(&dialog,wxID_ANY,"Only checked fields are applied to all selected placements."),0,wxALL,8);
     auto* grid=new wxGrid(&dialog,wxID_ANY);grid->CreateGrid(int(rows.size()),3);grid->SetColLabelValue(0,"Apply");grid->SetColLabelValue(1,"Field");grid->SetColLabelValue(2,"Value");grid->SetColFormatBool(0);
     grid->SetColSize(0,FromDIP(60));grid->SetColSize(1,FromDIP(210));grid->SetColSize(2,FromDIP(320));
-    for(std::size_t i=0;i<rows.size();++i) {grid->SetCellValue(i,0,{});grid->SetCellValue(i,1,wxui::toWx(rows[i].label));grid->SetReadOnly(i,1);grid->SetCellValue(i,2,rows[i].mixed?"Multiple values":wxui::toWx(rows[i].value));}
+    for(std::size_t i=0;i<rows.size();++i) {grid->SetCellValue(i,0,{});grid->SetCellValue(i,1,wxui::toWx(rows[i].label));grid->SetReadOnly(i,1);grid->SetCellValue(i,2,rows[i].mixed?wxString("Multiple values"):wxui::toWx(rows[i].value));}
     grid->Bind(wxEVT_GRID_CELL_CHANGED,[&](wxGridEvent& e){if(e.GetCol()==2)grid->SetCellValue(e.GetRow(),0,"1");e.Skip();});
     box->Add(grid,1,wxEXPAND|wxALL,8);box->Add(dialog.CreateButtonSizer(wxOK|wxCANCEL),0,wxALIGN_RIGHT|wxALL,8);dialog.SetSizer(box);wxui::applyTheme(&dialog,dark_);
     std::map<Key,std::unique_ptr<neogff::GffModel>> changed;
