@@ -7,6 +7,7 @@
 #include "AreaControls.hpp"
 #include "ModuleControls.hpp"
 #include "ModulePackage.hpp"
+#include "ObjectClipboard.hpp"
 #include "BlueprintEditor.hpp"
 #include "ItemData.hpp"
 #include "TemplateEditor.hpp"
@@ -58,7 +59,9 @@ enum {ID_OpenModule=wxID_HIGHEST+24000,ID_ModuleAssets,ID_RefreshArea,
       ID_SaveResources,ID_SaveModule,ID_FrameArea,ID_FrameObject,ID_DuplicateObject,ID_DeleteObject,ID_SceneReport,ID_AddObject,
       ID_ModuleUndo,ID_ModuleRedo,ID_RedrawTrigger,ID_FinishPolygon,ID_CancelPolygon,ID_PackageModule,ID_EditBlueprint,
       ID_PlaceArrival,ID_LinkTransition,ID_UpdateArchive,ID_ParentArchive,ID_InstanceOverrides,ID_SaveArea,
-      ID_GitProperties,ID_EncounterSpawns,ID_ReplaceTemplate,ID_ViewGff,ID_FindInstance,ID_DisplayFilters,ID_EditPlacement,ID_CommonProperties,ID_AddPalette,ID_Inventory,ID_Conversation};
+      ID_GitProperties,ID_EncounterSpawns,ID_ReplaceTemplate,ID_ViewGff,ID_FindInstance,ID_DisplayFilters,ID_EditPlacement,ID_CommonProperties,ID_AddPalette,ID_Inventory,ID_Conversation,
+      ID_ModuleMenu,ID_ObjectMenu,ID_ViewMenu,ID_PreviewMenu,ID_CopyObjects,ID_CutObjects,ID_PasteObjects,
+      ID_PreviewObject,ID_AuditionSound,ID_StopSound,ID_RestorePreviews};
 
 bool editableResource(std::uint16_t type) {return type==kAre||type==kIfo||type==kGit;}
 Key resourceKey(const ResourceDocument& source) {
@@ -110,6 +113,8 @@ bool commonAuthoringField(const std::string& label) {
         "HasMapNote","MapNoteEnabled","StackSize","MarkUp","MarkDown","BuySellFlag","GoodEvil","PerceptionRange","UseTweakColor","TweakColor"};
     return fields.count(label)||label.rfind("On",0)==0||label.rfind("Script",0)==0;
 }
+
+std::shared_ptr<const ObjectClipboard> objectClipboard;
 
 struct Resource {
     ResourceDocument source;
@@ -179,15 +184,9 @@ public:
         : ModuleEditorPanel(parent,std::move(context)),transitionDestination_(transitionDestination),games_(std::move(games)),openModule_(std::move(open)),timer_(this) {
         auto* root=new wxBoxSizer(wxVERTICAL);
         auto* tools=new wxWrapSizer(wxHORIZONTAL);
-        const std::pair<int,const char*> actions[]={{ID_OpenModule,"Open module..."},
-            {ID_ModuleAssets,"Game resources..."},{ID_RefreshArea,"Refresh 3D"},
-            {ID_AddObject,"Object palette"},{ID_FindInstance,"Find instances..."},{ID_DisplayFilters,"Display..."},{ID_ViewGff,"View GFF"},{ID_PlaceArrival,"Place arrival waypoint"},{ID_GitProperties,"GIT settings..."},
-            {ID_ModuleUndo,"Undo"},{ID_ModuleRedo,"Redo"},
-            {ID_UpdateArchive,"Update parent archive"},{ID_ParentArchive,"Back to archive"},{ID_SaveResources,"Save resources to folder..."},{ID_SaveModule,"Save archive copy..."},{ID_PackageModule,"Package MOD..."},{ID_SceneReport,"Verify module..."}};
+        const std::pair<int,const char*> actions[]={{ID_ModuleMenu,"Module..."},{ID_AddObject,"Palette"},
+            {ID_FindInstance,"Find..."},{ID_ModuleUndo,"Undo"},{ID_ModuleRedo,"Redo"},{ID_ViewMenu,"View..."},{ID_PreviewMenu,"Preview..."}};
         for(const auto& action:actions)tools->Add(new wxButton(this,action.first,action.second),0,wxALL,3);
-        if(transitionDestination_) {
-            FindWindow(ID_OpenModule)->Hide();FindWindow(ID_ModuleAssets)->Hide();
-        }
         root->Add(tools,0,wxEXPAND|wxALL,4);
         sourceLabel_=new wxStaticText(this,wxID_ANY,"Open a RIM/MOD archive or loose GIT, ARE or IFO resource.");
         root->Add(sourceLabel_,0,wxEXPAND|wxLEFT|wxRIGHT|wxBOTTOM,8);
@@ -218,12 +217,10 @@ public:
         }
         objectBox->Add(fields,0,wxEXPAND|wxALL,6);
         apply_=new wxButton(objectPage,wxID_ANY,"Apply transform");
-        objectBox->Add(apply_,0,wxEXPAND|wxLEFT|wxRIGHT|wxBOTTOM,6);
+        objectBox->Add(apply_,0,wxLEFT|wxRIGHT|wxBOTTOM,6);
         auto* objectTools=new wxWrapSizer(wxHORIZONTAL);
         for(const auto& action:std::vector<std::pair<int,const char*>>{{ID_FrameObject,"Frame"},
-                {ID_DuplicateObject,"Duplicate"},{ID_DeleteObject,"Delete"},{ID_RedrawTrigger,"Redraw footprint"},{ID_EditPlacement,"Edit placement..."},{ID_EditBlueprint,"Edit blueprint..."},{ID_CommonProperties,"Common properties..."},{ID_AddPalette,"Add to palette..."},
-                {ID_LinkTransition,"Link transition..."},{ID_InstanceOverrides,"Instance settings..."},
-                {ID_EncounterSpawns,"Spawn points..."},{ID_ReplaceTemplate,"Change template..."}})
+                {ID_EditPlacement,"Properties..."},{ID_DuplicateObject,"Duplicate"},{ID_DeleteObject,"Delete"},{ID_ObjectMenu,"More..."}})
             objectTools->Add(new wxButton(objectPage,action.first,action.second),0,wxALL,3);
         objectBox->Add(objectTools,0,wxEXPAND|wxALL,3);objectPage->SetSizer(objectBox);
         objectSource_=new wxStaticText(objectPage,wxID_ANY,"Select an object to see where its properties load from.");
@@ -568,11 +565,22 @@ public:
                 gizmoTool_->SetSelection(event.GetKeyCode()=='Q'?0:event.GetKeyCode()=='W'?1:event.GetKeyCode()=='E'?2:3);updateActions();
             } else event.Skip();
         });
+        Bind(wxEVT_UPDATE_UI,[this](wxUpdateUIEvent& e){e.Enable(canCopyObjects());},ID_CopyObjects);
+        Bind(wxEVT_UPDATE_UI,[this](wxUpdateUIEvent& e){e.Enable(canCopyObjects());},ID_CutObjects);
+        Bind(wxEVT_UPDATE_UI,[this](wxUpdateUIEvent& e){e.Enable(canPasteObjects());},ID_PasteObjects);
+        Bind(wxEVT_CHAR_HOOK,[this](wxKeyEvent& e){
+            if(e.ControlDown()&&!e.AltDown()&&!e.ShiftDown()&&(wxWindow::FindFocus()==canvas_||wxWindow::FindFocus()==objects_)) {
+                const int id=e.GetKeyCode()=='C'?ID_CopyObjects:e.GetKeyCode()=='X'?ID_CutObjects:e.GetKeyCode()=='V'?int(ID_PasteObjects):int(wxID_NONE);
+                if(id!=wxID_NONE) {if(id==ID_PasteObjects?canPasteObjects():canCopyObjects()) {wxCommandEvent action(wxEVT_MENU,id);command(action);}return;}
+            }
+            e.Skip();
+        });
         Bind(wxEVT_TIMER,[this](wxTimerEvent&){tick();});timer_.Start(33);
         updateActions();
     }
     ~ModuleEditor() override {
-        timer_.Stop();cancel_->store(true);
+        timer_.Stop();cancel_->store(true);soundCancel_->store(true);
+        if(soundLoading_.valid())soundLoading_.wait();
         if(loading_.valid())loading_.wait();
         DestroyChildren();
         std::error_code error;std::filesystem::remove_all(staging_,error);
@@ -619,7 +627,7 @@ public:
         canvas_->cancelWalkmeshStroke();
         canvas_->cancelAreaPolygon();
         canvas_->cancelAreaGizmo();
-        requested_=false;cancel_->store(true);
+        requested_=false;cancel_->store(true);stopSoundPreview();
         if(loading_.valid()) {
             loading_.wait();loading_=std::future<Preview>{};canvas_->setLoading(false);
         }
@@ -770,12 +778,35 @@ private:
             }
         });
     }
+    void enableAction(int id,bool enabled) {
+        enableModuleCommand(id,enabled);
+        if(auto* button=FindWindow(id))button->Enable(enabled);
+    }
+    bool actionEnabled(int id) const {
+        for(auto* menu:moduleMenuRoots_)if(const auto* item=menu->FindItem(id))return item->IsEnabled();
+        return false;
+    }
+    bool clipboardBusy() const {
+        return requested_||loading_.valid()||canvas_->areaGizmoDragging()||canvas_->areaPolygonDrawing()||canvas_->areaPolygonDragging()||canvas_->walkmeshDragging();
+    }
+    bool canCopyObjects() const {
+        const auto group=selectedObjects();return !clipboardBusy()&&!group.empty()&&
+            std::none_of(group.begin(),group.end(),[](const auto& p){return p.coordinates==Placement::Coordinates::Entry;});
+    }
+    bool canPasteObjects() const {
+        return objectClipboard&&objectClipboard->game==game_&&!clipboardBusy()&&resources_.count({areaName(),kGit});
+    }
+    bool copyObjects();
+    void pasteObjects(std::optional<Vec3> position={});
+    void previewObject();
+    void auditionSound();
+    void stopSoundPreview();
+    void restorePreviews();
     void buildMenus() {
         auto* menus=new wxMenuBar;
         auto* file=new wxMenu;
         file->Append(ID_OpenModule,"Open Live Module...");
         file->Append(ID_ModuleAssets,"Game Resources...");
-        file->Append(ID_RefreshArea,"Refresh 3D Preview");
         file->Append(ID_SceneReport,"Verify Module...");
         file->AppendSeparator();
         file->Append(ID_UpdateArchive,"Update Parent Archive\tCtrl+S");
@@ -787,19 +818,30 @@ private:
         menus->Append(file,"Module");
         editMenu_=new wxMenu;
         editMenu_->Append(ID_ModuleUndo,"Undo\tCtrl+Z");editMenu_->Append(ID_ModuleRedo,"Redo\tCtrl+Y");
+        editMenu_->AppendSeparator();
+        editMenu_->Append(ID_CopyObjects,"Copy Objects (Ctrl+C)");editMenu_->Append(ID_CutObjects,"Cut Objects (Ctrl+X)");
+        editMenu_->Append(ID_PasteObjects,"Paste Objects (Ctrl+V)","Paste between areas or modules of the same game. Right-click the viewport to choose Paste objects here.");
         menus->Append(editMenu_,"Edit");
         auto* objects=new wxMenu;
         objects->Append(ID_AddObject,"Object palette");
-        objects->Append(ID_FindInstance,"Find Instances...\tCtrl+F");objects->Append(ID_DisplayFilters,"Display Filters...");
+        objects->Append(ID_FindInstance,"Find Instances...\tCtrl+F");
         objects->Append(ID_EditPlacement,"Edit This Placement...");objects->Append(ID_CommonProperties,"Edit Common Properties...");objects->Append(ID_AddPalette,"Add Selected Object to Palette...");
-        objects->Append(ID_FrameArea,"Frame Area");objects->Append(ID_FrameObject,"Frame Selected Object");
+        objects->Append(ID_FrameObject,"Frame Selected Object");
         objects->Append(ID_DuplicateObject,"Duplicate Selected Object");objects->Append(ID_DeleteObject,"Delete Selected Object");
         objects->Append(ID_RedrawTrigger,"Redraw Selected Polygon Footprint");
         objects->Append(ID_EditBlueprint,"Edit Its Blueprint...");
         objects->Append(ID_InstanceOverrides,"Edit Selected Instance Settings...");
         objects->Append(ID_PlaceArrival,"Place Arrival Waypoint");
         objects->Append(ID_LinkTransition,"Link Selected Transition...");
+        objects->Append(ID_EncounterSpawns,"Encounter Spawn Points...");objects->Append(ID_ReplaceTemplate,"Change Template...");
+        objects->Append(ID_GitProperties,"GIT Settings...");
         menus->Append(objects,"Objects");
+        auto* view=new wxMenu;view->Append(ID_FrameArea,"Frame Area");view->Append(ID_RefreshArea,"Refresh 3D Preview");
+        view->Append(ID_DisplayFilters,"Display Filters...");view->AppendCheckItem(ID_ViewGff,"View GFF");menus->Append(view,"View");
+        auto* preview=new wxMenu;preview->Append(ID_PreviewObject,"Selected Object State...");
+        preview->Append(ID_AuditionSound,"Play Selected Sound Sample...");preview->Append(ID_StopSound,"Stop Sound");
+        preview->AppendSeparator();preview->Append(ID_RestorePreviews,"Restore Authored Object States");menus->Append(preview,"Preview");
+
         fieldMenus_=fields_->takeMenus();
         for(std::size_t i=0;i<fieldMenus_->GetMenuCount();) {
             const auto title=fieldMenus_->GetMenuLabel(i);
@@ -902,7 +944,7 @@ private:
     void showFields(bool visible) {
         if(visible&&!split_->IsSplit()) {fields_->Show();split_->SplitVertically(split_->GetWindow1(),fields_,split_->GetClientSize().x/2);}
         else if(!visible&&split_->IsSplit())split_->Unsplit(fields_);
-        areaControls_->setGffVisible(split_->IsSplit());FindWindow(ID_ViewGff)->SetLabel(split_->IsSplit()?"Hide GFF":"View GFF");Layout();
+        areaControls_->setGffVisible(split_->IsSplit());for(auto* menu:moduleMenuRoots_)if(auto* item=menu->FindItem(ID_ViewGff))item->Check(split_->IsSplit());Layout();
     }
     void refreshAreaControls() {
         controlsArea_=areaName();const auto resource=resources_.find({controlsArea_,kAre});
@@ -969,7 +1011,7 @@ private:
     void transformPlacement(const Placement& placement,const neomdl::PlanarTransform& transform,Vec3 pivot);
     void updateDirty();
     void duplicateObject();
-    void deleteObject();
+    void deleteObject(bool confirm=true);
     void chooseAssets();
     bool canPlaceObject() const {return session_&&previewCurrent_&&!requested_&&!loading_.valid()&&!cameraControls_->previewing()&&
         !canvas_->areaPolygonDrawing()&&!canvas_->areaPolygonDragging()&&resources_.count({areaName(),kGit})!=0;}
@@ -994,6 +1036,7 @@ private:
     std::optional<ResourceDocument> sceneTemplate(const std::string& name,std::uint16_t type) const;
     bool importItemReferences(neogff::GffStruct& record,const neomdl::ResourceResolver& resolver,bool fromTemplate);
     void requestPreview() {
+        stopSoundPreview();previewedObjects_.clear();
         canvas_->cancelWalkmeshStroke();
         placingArrival_=false;
         canvas_->cancelAreaPolygon();
@@ -1030,17 +1073,17 @@ private:
     void updateActions() {
         const bool loaded=!resources_.empty(),selected=selectedObject()!=wxNOT_FOUND;
         const bool single=selectedPaths_.size()==1;
-        enableModuleCommand(ID_SaveArea,resources_.count({areaName(),kAre})!=0);
+        enableAction(ID_SaveArea,resources_.count({areaName(),kAre})!=0);
         palette_->setPlacementEnabled(canPlaceObject());updatePlacementCursor();
         if(!canPlaceObject())canvas_->setAreaPlacementPreview({});
-        enableModuleCommand(ID_AddObject,loaded);FindWindow(ID_AddObject)->Enable(loaded);
+        enableAction(ID_AddObject,loaded);
         gameChoice_->Enable(loaded);
         const bool busy=canvas_->areaGizmoDragging()||canvas_->areaPolygonDragging()||canvas_->areaPolygonDrawing()||canvas_->walkmeshDragging();
         const bool editing=!requested_&&!loading_.valid()&&!busy;
         const bool undo=!busy&&!history_.empty()&&historyIndex_>0;
         const bool redo=!busy&&!history_.empty()&&historyIndex_+1<history_.size();
-        enableModuleCommand(ID_ModuleUndo,undo);FindWindow(ID_ModuleUndo)->Enable(undo);
-        enableModuleCommand(ID_ModuleRedo,redo);FindWindow(ID_ModuleRedo)->Enable(redo);
+        enableAction(ID_ModuleUndo,undo);
+        enableAction(ID_ModuleRedo,redo);
         editMenu_->SetLabel(ID_ModuleUndo,wxui::toWx(undo?"Undo "+history_[historyIndex_].action+"\tCtrl+Z":"Undo\tCtrl+Z"));
         editMenu_->SetLabel(ID_ModuleRedo,wxui::toWx(redo?"Redo "+history_[historyIndex_+1].action+"\tCtrl+Y":"Redo\tCtrl+Y"));
         if(blueprintEditor_)blueprintEditor_->setHistory(undo,redo);
@@ -1056,10 +1099,10 @@ private:
         FindWindow(ID_FinishPolygon)->Enable(canvas_->areaPolygonDrawing());FindWindow(ID_CancelPolygon)->Enable(canvas_->areaPolygonDrawing());
         const bool trigger=single&&selected&&(placements_[selectedObject()].list=="TriggerList"||placements_[selectedObject()].list=="Encounter List")&&previewCurrent_&&editing;
         const bool transition=single&&selected&&(placements_[selectedObject()].list=="Door List"||placements_[selectedObject()].list=="TriggerList")&&editing&&!transitionDestination_;
-        enableModuleCommand(ID_LinkTransition,transition);FindWindow(ID_LinkTransition)->Enable(transition);
+        enableAction(ID_LinkTransition,transition);
         const bool arrival=canPlaceArrival()&&editing;
-        enableModuleCommand(ID_PlaceArrival,arrival);FindWindow(ID_PlaceArrival)->Enable(arrival);
-        FindWindow(ID_PlaceArrival)->SetLabel(placingArrival_?"Cancel arrival placement":"Place arrival waypoint");
+        enableAction(ID_PlaceArrival,arrival);
+        moduleMenuRoots_[2]->FindItem(ID_PlaceArrival)->SetItemLabel(placingArrival_?"Cancel arrival placement":"Place arrival waypoint");
         bool blueprint=false,instanceOverrides=false,replace=false;
         if(selected) {
             const auto& p=placements_[selectedObject()];const auto& root=*resources_.at(identityKeys_.at(p.identity)).model->gff().root();
@@ -1068,35 +1111,34 @@ private:
             blueprint=std::any_of(kObjectKinds.begin(),kObjectKinds.end(),[&](const auto& kind){return p.list==kind.list;});
             replace=blueprint&&use&&use->value&&p.list!="WaypointList";
         }
-        enableModuleCommand(ID_InstanceOverrides,single&&instanceOverrides&&!busy);FindWindow(ID_InstanceOverrides)->Enable(single&&instanceOverrides&&!busy);
-        FindWindow(ID_InstanceOverrides)->SetToolTip("Edit placed transition destinations, K2 door tags, and K2 door/placeable tint. These GIT settings override the blueprint.");
+        enableAction(ID_InstanceOverrides,single&&instanceOverrides&&!busy);
+        moduleMenuRoots_[2]->FindItem(ID_InstanceOverrides)->SetHelp("Edit placed transition destinations, K2 door tags, and K2 door/placeable tint. These GIT settings override the blueprint.");
                 const auto* selectedRecord=blueprint?static_cast<const neogff::GffStruct*>(resources_.at(identityKeys_.at(placements_[selectedObject()].identity)).model->gff().GetFieldByLabel(selectedPath_)):nullptr;
         const auto* blueprintReference=selectedRecord?selectedRecord->GetFieldByLabel(placements_[selectedObject()].list=="StoreList"?"ResRef":"TemplateResRef"):nullptr;
         const bool named=blueprintReference&&!blueprintReference->GetString().empty();
         for(const auto& [id,enabled]:std::vector<std::pair<int,bool>>{{ID_EditBlueprint,single&&blueprint&&named&&!busy},{ID_EditPlacement,single&&selected&&!busy},{ID_CommonProperties,selectedPaths_.size()>1&&!busy},{ID_AddPalette,single&&blueprint&&bool(session_)&&!busy},{ID_FindInstance,loaded&&!busy},{ID_DisplayFilters,loaded&&!busy}}) {
-            enableModuleCommand(id,enabled);FindWindow(id)->Enable(enabled);
+            enableAction(id,enabled);
         }
         FindWindow(ID_FindInstance)->SetToolTip("Search placements across the module by type, tag, blueprint or area. Selecting a result reveals and unlocks its object type.");
-        FindWindow(ID_EditBlueprint)->SetToolTip("Edit the named template. Every placement that references it uses those shared properties.");
-        FindWindow(ID_ReplaceTemplate)->Enable(single&&replace&&session_&&!busy);FindWindow(ID_ReplaceTemplate)->SetToolTip(session_?"Choose another blueprint of the same type for this instance. Placement and instance overrides are preserved.":"Choose Game resources to browse replacement templates.");
-        FindWindow(ID_EncounterSpawns)->Enable(single&&selected&&placements_[selectedObject()].list=="Encounter List"&&!busy);
-        FindWindow(ID_EncounterSpawns)->SetToolTip("Add or remove this encounter's spawn points and edit their world positions. K2 also applies their facing.");
-        FindWindow(ID_GitProperties)->Enable(resources_.count({areaName(),kGit})&&!busy);
-        FindWindow(ID_GitProperties)->SetToolTip("Edit area music, ambience and GIT overrides of ARE properties.");
-        enableModuleCommand(ID_RedrawTrigger,trigger);FindWindow(ID_RedrawTrigger)->Enable(trigger);
+        moduleMenuRoots_[2]->FindItem(ID_EditBlueprint)->SetHelp("Edit the named template. Every placement that references it uses those shared properties.");
+        enableAction(ID_ReplaceTemplate,single&&replace&&session_&&!busy);moduleMenuRoots_[2]->FindItem(ID_ReplaceTemplate)->SetHelp(session_?"Choose another blueprint of the same type for this instance. Placement and instance overrides are preserved.":"Choose Game resources to browse replacement templates.");
+        enableAction(ID_EncounterSpawns,single&&selected&&placements_[selectedObject()].list=="Encounter List"&&!busy);
+        moduleMenuRoots_[2]->FindItem(ID_EncounterSpawns)->SetHelp("Add or remove this encounter's spawn points and edit their world positions. K2 also applies their facing.");
+        enableAction(ID_GitProperties,resources_.count({areaName(),kGit})&&!busy);
+        moduleMenuRoots_[2]->FindItem(ID_GitProperties)->SetHelp("Edit area music, ambience and GIT overrides of ARE properties.");
+        enableAction(ID_RedrawTrigger,trigger);
         for(const auto id:{ID_ModuleAssets,ID_RefreshArea,ID_SaveResources,ID_SceneReport,ID_PackageModule}) {
-            enableModuleCommand(id,loaded&&!busy);if(auto* control=FindWindow(id))control->Enable(loaded&&!busy);
+            enableAction(id,loaded&&!busy);
         }
         for(const auto id:{ID_UpdateArchive,ID_ParentArchive}) {
-            enableModuleCommand(id,loaded&&bool(parentArchive_)&&!busy);
-            FindWindow(id)->Show(bool(parentArchive_));FindWindow(id)->Enable(!busy);
+            enableAction(id,loaded&&bool(parentArchive_)&&!busy);
         }
         for(auto* menu:moduleMenuRoots_) {
             if(auto* item=menu->FindItem(ID_UpdateArchive))item->SetItemLabel(parentArchive_?"Update Parent Archive\tCtrl+S":"Update Parent Archive");
             if(auto* item=menu->FindItem(ID_SaveResources))item->SetItemLabel(parentArchive_?"Save Resources to Folder...":"Save Resources to Folder...\tCtrl+S");
         }
         const bool archive=loaded&&!archivePath_.empty()&&!busy;
-        enableModuleCommand(ID_SaveModule,archive);FindWindow(ID_SaveModule)->Enable(archive);
+        enableAction(ID_SaveModule,archive);
         for(const auto id:{ID_FrameObject,ID_DuplicateObject,ID_DeleteObject}) {
             const auto group=selectedObjects();
             bool enabled=selected&&(id==ID_FrameObject||(editing&&std::none_of(group.begin(),group.end(),[](const auto& p){return p.coordinates==Placement::Coordinates::Entry;})));
@@ -1106,7 +1148,7 @@ private:
                 const auto& cameras=static_cast<const neogff::GffList&>(*root.GetFieldByLabel("CameraList"));
                 enabled=cameras.count()<(game_==neomdl::model::GameVersion::Kotor1?50u:70u);
             }
-            enableModuleCommand(id,enabled);FindWindow(id)->Enable(enabled);
+            enableAction(id,enabled);
         }
         apply_->Enable(selected&&editing);for(auto* control:transform_)control->Enable(selected&&editing);
         if(selected)transform_[3]->Enable(editing&&(!single||placements_[selectedObject()].rotation!=Placement::Rotation::None));
@@ -1114,6 +1156,13 @@ private:
             const auto title=wxui::toWx(sourceTitle_+(dirty()?" *":""));
             sourceLabel_->SetLabel(title);setModuleTitle(title);
         }
+        enableAction(ID_OpenModule,!transitionDestination_);enableAction(ID_ModuleAssets,loaded&&!busy&&!transitionDestination_);
+        enableAction(ID_CopyObjects,canCopyObjects());enableAction(ID_CutObjects,canCopyObjects());enableAction(ID_PasteObjects,canPasteObjects());
+        const bool ready=previewCurrent_&&editing&&single&&selected;
+        const auto list=selected?placements_[selectedObject()].list:std::string{};
+        enableAction(ID_PreviewObject,ready&&(list=="Door List"||list=="Placeable List"));
+        enableAction(ID_AuditionSound,ready&&list=="SoundList"&&!soundLoading_.valid());
+        enableAction(ID_StopSound,previewCurrent_||soundLoading_.valid());enableAction(ID_RestorePreviews,!previewedObjects_.empty()&&previewCurrent_&&editing);
         updateGizmo();
     }
     void command(wxCommandEvent& event) {
@@ -1125,6 +1174,17 @@ private:
                 if(dialog.ShowModal()==wxID_OK) {const auto path=neosettings::pathFromWx(dialog.GetPath());if(openModule_)openModule_(path);else openFile(path);}
                 return;
             }
+            case ID_ModuleMenu:PopupMenu(moduleMenuRoots_[0]);return;
+            case ID_ObjectMenu:PopupMenu(moduleMenuRoots_[2]);return;
+            case ID_ViewMenu:moduleMenuRoots_[3]->Check(ID_ViewGff,split_->IsSplit());PopupMenu(moduleMenuRoots_[3]);return;
+            case ID_PreviewMenu:PopupMenu(moduleMenuRoots_[4]);return;
+            case ID_CopyObjects:copyObjects();return;
+            case ID_CutObjects:if(copyObjects())deleteObject(false);return;
+            case ID_PasteObjects:pasteObjects();return;
+            case ID_PreviewObject:previewObject();return;
+            case ID_AuditionSound:auditionSound();return;
+            case ID_StopSound:stopSoundPreview();return;
+            case ID_RestorePreviews:restorePreviews();return;
             case ID_ModuleAssets:chooseAssets();return;
             case ID_AddObject:objectTabs_->SetSelection(0);showFields(false);palette_->focusSearch();return;
             case ID_ViewGff:showFields(!split_->IsSplit());return;
@@ -1249,6 +1309,11 @@ private:
     std::shared_ptr<neomdl::GameResourceSession> session_;
     std::shared_ptr<neomdl::GameResourceSession> paletteSession_;
     std::future<Preview> loading_;
+    struct SoundPreview {neomdl::AreaSoundRecord sound;std::size_t sample;neomdl::ui::PreparedSceneAudioPlayback assets;};
+    std::future<SoundPreview> soundLoading_;
+    std::shared_ptr<std::atomic<bool>> soundCancel_{std::make_shared<std::atomic<bool>>(false)};
+    std::set<std::size_t> previewedObjects_;
+
     std::shared_ptr<std::atomic<bool>> cancel_{std::make_shared<std::atomic<bool>>(false)};
     std::size_t revision_{},loadingRevision_{};
     bool previewEnabled_{},previewCurrent_{},requested_{},selecting_{},dark_{};
@@ -1345,7 +1410,7 @@ void ModuleEditor::editPlacement() {
     if(!templateBacked(p)&&p.coordinates!=Placement::Coordinates::Entry&&p.list!="CameraList") {editBlueprint();return;}
     if(p.list=="CameraList") {objectTabs_->SetSelection(objectTabs_->FindPage(cameraControls_));return;}
     objectTabs_->SetSelection(0);showFields(false);transform_[0]->SetFocus();
-    if(FindWindow(ID_InstanceOverrides)->IsEnabled())editInstanceOverrides();
+    if(actionEnabled(ID_InstanceOverrides))editInstanceOverrides();
 }
 
 void ModuleEditor::commonProperties() {
@@ -2515,6 +2580,172 @@ void ModuleEditor::applyTransform() {
     recordEdit(positionChanged?(rotationChanged?"Transform object":"Move object"):"Rotate object");requestPreview();
 }
 
+bool ModuleEditor::copyObjects() {
+    if(!canCopyObjects())return false;
+    if((blueprintEditor_&&!blueprintEditor_->applyPending())||!areaControls_->applyPending())return false;
+    const auto group=selectedObjects();const auto resolver=moduleResources();
+    neogff::GffModel fragment;fragment.newFile("GIT");
+    const auto& original=resources_.at({areaName(),kGit});
+    if(const auto* flag=original.model->gff().root()->GetFieldByLabel("UseTemplates"))fragment.gff().root()->AddField(flag->Clone());
+    std::vector<std::pair<neomdl::ResourceDependency,neomdl::ResourceResolver>> visuals;
+    std::vector<std::string> sounds;
+    for(const auto& p:group) {
+        auto copy=original.model->gff().GetFieldByLabel(p.path)->Clone();auto& record=static_cast<neogff::GffStruct&>(*copy);
+        if(p.list=="Encounter List")encounterSpatial(p).materialize(record,p.position);
+        if(p.list=="TriggerList"&&!record.GetFieldByLabel("Geometry")&&templateBacked(p)) {
+            const auto name=record.GetFieldByLabel("TemplateResRef")->GetString();const auto source=resolver(name,2032);
+            if(!source)throw std::runtime_error("Missing trigger blueprint: "+name+".utt");
+            neogff::GffFile blueprint;blueprint.LoadBytes(source->bytes);const auto* geometry=blueprint.root()->GetFieldByLabel("Geometry");
+            if(!geometry)throw std::runtime_error(name+".utt has no Geometry footprint.");
+            auto footprint=geometry->Clone();const auto origin=fieldsOf(*blueprint.root());
+            for(auto& point:static_cast<neogff::GffList&>(*footprint).allStructs()) {
+                const auto fields=fieldsOf(*point);
+                const char* labels[]{"PointX","PointY","PointZ"};const char* positions[]{"XPosition","YPosition","ZPosition"};const float placed[]{p.position.x,p.position.y,p.position.z};
+                for(unsigned i=0;i<3;++i)setField(*point,std::make_unique<neogff::GffFloatField>(labels[i],scalar(fields,labels[i])+scalar(origin,positions[i])-placed[i]));
+            }
+            setField(record,std::move(footprint));
+        }
+        if(!fragment.gff().root()->GetFieldByLabel(p.list))fragment.gff().root()->AddField(std::make_unique<neogff::GffList>(p.list));
+        static_cast<neogff::GffList&>(*fragment.gff().root()->GetFieldByLabel(p.list)).AddStruct(static_cast<neogff::GffStruct*>(copy.release()));
+        if(previewCurrent_) {
+            const auto kind=p.list=="Creature List"?neomdl::AreaObjectKind::Creature:p.list=="Door List"?neomdl::AreaObjectKind::Door:neomdl::AreaObjectKind::Placeable;
+            if(p.list=="Creature List"||p.list=="Door List"||p.list=="Placeable List")
+                for(const auto& placed:canvas_->areaScene().placements())if(placed.kind==kind&&placed.sourceIndex==p.index&&placed.runtimeInstance) {
+                    const auto& doc=*canvas_->areaScene().object(*placed.runtimeInstance)->document();
+                    for(const auto& dep:doc.dependencies())if(dep.status==neomdl::DependencyStatus::Found&&dep.type!=kWok)visuals.emplace_back(dep,doc.resourceResolver());
+                }
+            if(p.list=="SoundList")for(const auto& sound:canvas_->areaScene().sounds())if(sound.sourceIndex==p.index)
+                sounds.insert(sounds.end(),sound.sounds.begin(),sound.sounds.end());
+        }
+    }
+    ObjectClipboard copied;copied.game=game_;copied.source=moduleName_+" / "+areaName();copied.center=selectionCenter();copied.git=fragment.gff().SaveBytes();
+    auto input=original.source;input.fileName="clipboard.git";input.bytes=copied.git;
+    auto cancel=std::make_shared<std::atomic<bool>>(false);
+    wxProgressDialog progress("Copy objects","Collecting copied object resources...",100,this,wxPD_APP_MODAL|wxPD_CAN_ABORT|wxPD_AUTO_HIDE);
+    auto job=std::async(std::launch::async,[copied=std::move(copied),input=std::move(input),resolver,visuals=std::move(visuals),sounds=std::move(sounds),cancel]() mutable {
+        neoshared::bif::JobControl control;control.cancelled=[cancel]{return cancel->load();};neomdl::ResourceLoadScope scope(control);
+        copied.dependencies=collectModulePackage({}, {}, {{input,resolver}}, {},resolver,copied.game,[&](const std::string&){control.check();});
+        copied.dependencies.resources.erase({"clipboard",kGit});
+        const auto retain=[&](const std::string& name,std::uint16_t type,const neomdl::ResourceResolver& resolve) {
+            control.check();const Key key{neomdl::resourceKey(name),type};if(copied.dependencies.resources.count(key))return;
+            if(auto source=resolve(name,type))copied.dependencies.resources.emplace(key,std::move(*source));
+            else copied.dependencies.issues.push_back({key,{},"Missing reference",name+"."+neomdl::resourceExtension(type)});
+        };
+        for(const auto& [dep,resolve]:visuals)retain(dep.resref,dep.type,resolve);
+        for(const auto& name:sounds)retain(name,4,resolver);
+        std::vector<std::string> scripts;for(const auto& [key,source]:copied.dependencies.resources)if(key.second==2010)scripts.push_back(key.first);
+        for(const auto& name:scripts)if(auto source=resolver(name,2009))copied.dependencies.resources.emplace(Key{name,2009},std::move(*source));
+        control.check();return copied;
+    });
+    while(job.wait_for(std::chrono::milliseconds(40))!=std::future_status::ready)if(!progress.Pulse())cancel->store(true);
+    try {auto result=job.get();if(cancel->load())return false;objectClipboard=std::make_shared<const ObjectClipboard>(std::move(result));}
+    catch(const neoshared::bif::JobCancelled&) {return false;}
+    setModuleStatusText(wxString::Format("Copied %zu objects. Paste in another area or right-click a destination and choose Paste objects here.",group.size()));
+    updateActions();return true;
+}
+
+void ModuleEditor::pasteObjects(std::optional<Vec3> position) {
+    if(!canPasteObjects())return;
+    if((blueprintEditor_&&!blueprintEditor_->applyPending())||!areaControls_->applyPending())return;
+    const auto clipboard=objectClipboard;auto& resource=resources_.at({areaName(),kGit});const auto resolver=moduleResources();
+    if(!position&&wxWindow::FindFocus()==canvas_&&previewCurrent_) {
+        const auto point=canvas_->ScreenToClient(wxGetMousePosition());
+        if(canvas_->GetClientRect().Contains(point)) {
+            position=canvas_->areaPlacementPoint(point);if(position)position=canvas_->snappedAreaPoint(*position);
+            if(!position)throw std::runtime_error("No placement intersection at the cursor. Move it over the destination surface or paste from the object list to retain coordinates.");
+        }
+    }
+    auto paste=prepareObjectPaste(*clipboard,resource.source.bytes,position.value_or(clipboard->center),resolver);
+    struct Import {Key key;std::string source;bool conflict;};std::vector<Import> imports;
+    for(const auto& [key,source]:paste.resources) {
+        const auto existing=resolver(key.first,key.second);
+        if(!existing||existing->bytes!=source.bytes)imports.push_back({key,existing?existing->sourceDescription:std::string{},bool(existing)});
+    }
+    if(!imports.empty()||!clipboard->dependencies.issues.empty()) {
+        wxDialog review(this,wxID_ANY,"Paste objects and resources",wxDefaultPosition,FromDIP(wxSize(860,560)),wxDEFAULT_DIALOG_STYLE|wxRESIZE_BORDER);
+        auto* box=new wxBoxSizer(wxVERTICAL);
+        auto* note=new wxStaticText(&review,wxID_ANY,wxString::Format("Paste %zu objects from %s. Relative positions, facing and tags are preserved.\nReplacing a resource also affects existing objects that use it. Camera IDs are allocated in this area.",paste.paths.size(),wxui::toWx(clipboard->source)));
+        note->Wrap(FromDIP(810));box->Add(note,0,wxEXPAND|wxALL,10);
+        auto* grid=new wxGrid(&review,wxID_ANY);grid->CreateGrid(int(imports.size()),3);grid->SetRowLabelSize(0);
+        grid->SetColLabelValue(0,"Resource");grid->SetColLabelValue(1,"Action");grid->SetColLabelValue(2,"Existing source");
+        grid->SetColSize(0,220);grid->SetColSize(1,200);grid->SetColSize(2,360);
+        wxArrayString actions;actions.Add("Keep destination");actions.Add("Replace with copied");
+        for(std::size_t i=0;i<imports.size();++i) {
+            const auto& item=imports[i];grid->SetCellValue(int(i),0,wxui::toWx(item.key.first+"."+neomdl::resourceExtension(item.key.second)));grid->SetReadOnly(int(i),0);
+            grid->SetCellValue(int(i),1,item.conflict?"Keep destination":"Import");
+            if(item.conflict)grid->SetCellEditor(int(i),1,new wxGridCellChoiceEditor(actions));else grid->SetReadOnly(int(i),1);
+            grid->SetCellValue(int(i),2,wxui::toWx(item.source));grid->SetReadOnly(int(i),2);
+        }
+        box->Add(grid,1,wxEXPAND|wxLEFT|wxRIGHT,10);
+        wxString details="Collected blueprint, inventory, encounter, dialogue and script references, plus assets resolved by the loaded object previews. Runtime-built names and assets absent from those previews need separate import.";
+        for(const auto& issue:clipboard->dependencies.issues)details+="\nUnresolved: "+wxui::toWx(issue.message);
+        auto* info=new wxTextCtrl(&review,wxID_ANY,details,wxDefaultPosition,FromDIP(wxSize(-1,100)),wxTE_MULTILINE|wxTE_READONLY);box->Add(info,0,wxEXPAND|wxALL,10);
+        box->Add(review.CreateButtonSizer(wxOK|wxCANCEL),0,wxALIGN_RIGHT|wxALL,8);review.SetSizer(box);static_cast<wxButton*>(review.FindWindow(wxID_OK))->SetLabel("Paste objects");wxui::applyTheme(&review,dark_);
+        if(review.ShowModal()!=wxID_OK)return;
+        grid->SaveEditControlValue();
+        std::vector<Import> selected;
+        for(std::size_t i=0;i<imports.size();++i)
+            if(!imports[i].conflict||grid->GetCellValue(int(i),1)=="Replace with copied")selected.push_back(std::move(imports[i]));
+        imports=std::move(selected);
+    }
+    std::map<Key,ResourceDocument> approved;
+    for(const auto& item:imports)approved.emplace(item.key,paste.resources.at(item.key));
+    const auto origin=[sources=std::make_shared<const std::map<Key,ResourceDocument>>(approved),resolver](const std::string& name,std::uint16_t type)->std::optional<ResourceDocument> {
+        const auto found=sources->find({neomdl::resourceKey(name),type});if(found!=sources->end())return found->second;return resolver(name,type);
+    };
+    rememberSelection();if(blueprintEditor_)blueprintEditor_->clear();
+    for(auto& [key,source]:approved) {
+        source.identity="module-clipboard:"+neoshared::pathToUtf8(staging_)+"/"+source.fileName;
+        inputs_.insert(inputs_.end(),source.protectedInputs.begin(),source.protectedInputs.end());
+        if(auto found=resources_.find(key);found!=resources_.end()) {found->second.model->gff().LoadBytes(source.bytes);stage(found->second);}
+        addedTemplates_.insert_or_assign(key,std::move(source));templateOrigins_[key]=origin;
+    }
+    resource.model->gff().LoadBytes(paste.git);stage(resource);
+    selectedPaths_=std::set<std::string>(paste.paths.begin(),paste.paths.end());selectedPath_=paste.paths.empty()?std::string{}:paste.paths.front();
+    fields_->refreshActiveDocument();rebuildObjects();recordEdit("Paste objects");palette_->refreshResources();
+    objectTabs_->SetSelection(0);gizmoTool_->SetSelection(1);frameAfterPreview_=true;requestPreview();refreshObjectSelection(selectedObject(),true);
+    setModuleStatusText(wxString::Format("Pasted %zu objects. Move or rotate the selection together; Undo removes the whole paste.",paste.paths.size()));
+}
+
+void ModuleEditor::previewObject() {
+    const auto& p=placements_.at(selectedObject());const auto kind=p.list=="Door List"?neomdl::AreaObjectKind::Door:neomdl::AreaObjectKind::Placeable;
+    const auto& placements=canvas_->areaScene().placements();const auto found=std::find_if(placements.begin(),placements.end(),[&](const auto& placed){return placed.kind==kind&&placed.sourceIndex==p.index;});
+    if(found==placements.end()||!found->runtimeInstance)throw std::runtime_error("This object's model is unavailable. Verify the module to inspect its resource errors.");
+    wxArrayString choices;choices.Add("Authored state");
+    if(kind==neomdl::AreaObjectKind::Door)for(const auto* label:{"Closed","Open, first direction","Open, second direction","Destroyed"})choices.Add(label);
+    else for(const auto* label:{"Default","Activated","Deactivated","Destroyed","Open","Closed"})choices.Add(label);
+    const auto choice=wxGetSingleChoiceIndex("Preview only. Stored object properties remain unchanged.","Object state",choices,this);if(choice==wxNOT_FOUND)return;
+    std::string error;const auto instance=*found->runtimeInstance;
+    if(!canvas_->previewAreaObjectState(instance,choice?std::optional<std::uint8_t>(std::uint8_t(choice-1)):std::nullopt,error))throw std::runtime_error(error);
+    if(choice)previewedObjects_.insert(instance);else previewedObjects_.erase(instance);
+    updateActions();setModuleStatusText("Object preview: "+choices[choice]+". Restore Authored Object States clears temporary poses.");
+}
+void ModuleEditor::restorePreviews() {
+    for(auto it=previewedObjects_.begin();it!=previewedObjects_.end();) {
+        std::string error;if(!canvas_->previewAreaObjectState(*it,std::nullopt,error))throw std::runtime_error(error);
+        it=previewedObjects_.erase(it);
+    }
+    updateActions();setModuleStatusText("Restored authored object states.");
+}
+void ModuleEditor::stopSoundPreview() {
+    soundCancel_->store(true);canvas_->stopSceneAudio();
+}
+void ModuleEditor::auditionSound() {
+    const auto& p=placements_.at(selectedObject());const auto& sounds=canvas_->areaScene().sounds();
+    const auto found=std::find_if(sounds.begin(),sounds.end(),[&](const auto& sound){return sound.sourceIndex==p.index;});
+    if(found==sounds.end()||found->sounds.empty())throw std::runtime_error("This sound object has no available samples. Inspect its Sounds list and module diagnostics.");
+    wxArrayString names;for(const auto& name:found->sounds)names.Add(wxui::toWx(name));
+    const int sample=names.size()==1?0:wxGetSingleChoiceIndex("Play a sample now, ignoring activation and scheduling. The viewport camera is the listener.","Sound preview",names,this);
+    if(sample==wxNOT_FOUND)return;
+    stopSoundPreview();soundCancel_=std::make_shared<std::atomic<bool>>(false);
+    soundLoading_=std::async(std::launch::async,[sound=*found,sample=std::size_t(sample),resources=moduleResources(),game=game_,cancel=soundCancel_]{
+        neoshared::bif::JobControl job;job.cancelled=[cancel]{return cancel->load();};
+        auto assets=neomdl::ui::prepareSceneAudioSample(sound,sample,resources,game,job);job.check();
+        return SoundPreview{sound,sample,std::move(assets)};
+    });
+    setModuleStatusText("Loading sound sample...");updateActions();
+}
+
 void ModuleEditor::duplicateObject() {
     const auto selected=selectedObjects();const auto cameras=std::count_if(selected.begin(),selected.end(),[](const auto& p){return p.list=="CameraList";});
     if(cameras+cameraControls_->records().size()>(game_==neomdl::model::GameVersion::Kotor1?50u:70u))throw std::runtime_error("Duplicating this group would exceed the game's camera limit.");
@@ -2533,9 +2764,9 @@ void ModuleEditor::duplicateObject() {
     fields_->refreshActiveDocument();rebuildObjects();recordEdit("Duplicate selected objects");requestPreview();gizmoTool_->SetSelection(1);
     refreshObjectSelection(selectedObject(),true);
 }
-void ModuleEditor::deleteObject() {
+void ModuleEditor::deleteObject(bool confirm) {
     auto selected=selectedObjects();
-    if(wxMessageBox(wxString::Format("Delete %zu selected objects?",selected.size()),"Delete GIT objects",wxYES_NO|wxICON_QUESTION,this)!=wxYES)return;
+    if(confirm&&wxMessageBox(wxString::Format("Delete %zu selected objects?",selected.size()),"Delete GIT objects",wxYES_NO|wxICON_QUESTION,this)!=wxYES)return;
     if(blueprintEditor_&&!blueprintPath_.empty()) {if(!blueprintEditor_->applyPending())return;blueprintEditor_->clear();}
     rememberSelection();std::sort(selected.begin(),selected.end(),[](const auto& a,const auto& b){return std::tie(a.identity,a.list,a.index)>std::tie(b.identity,b.list,b.index);});
     std::set<Key> changed;
@@ -2543,7 +2774,7 @@ void ModuleEditor::deleteObject() {
         auto& resource=resources_.at(identityKeys_.at(p.identity));resource.model->deleteField(p.path);changed.insert(identityKeys_.at(p.identity));
     }
     selectedPath_.clear();selectedPaths_.clear();for(const auto& key:changed)stage(resources_.at(key));
-    fields_->refreshActiveDocument();rebuildObjects();recordEdit("Delete selected objects");requestPreview();
+    fields_->refreshActiveDocument();rebuildObjects();recordEdit(confirm?"Delete selected objects":"Cut selected objects");requestPreview();
 }
 
 std::optional<ResourceDocument> ModuleEditor::sceneTemplate(const std::string& name,std::uint16_t type) const {
@@ -2607,28 +2838,32 @@ std::string ModuleEditor::importTemplate(ResourceDocument source,const neomdl::R
 }
 
 void ModuleEditor::showPlacementMenu(wxPoint point) {
-    auto position=canPlaceObject()?canvas_->areaPlacementPoint(point):std::nullopt;
+    auto position=canPlaceArrival()?canvas_->areaPlacementPoint(point):std::nullopt;
     if(position)position=canvas_->snappedAreaPoint(*position);
     wxMenu menu;const bool selected=selectedObject()!=wxNOT_FOUND,single=selectedPaths_.size()==1;
     if(selected) {
         const auto& p=placements_.at(selectedObject());
         if(single) {
             menu.Append(ID_EditPlacement,"Edit this placement...");
-            if(FindWindow(ID_EditBlueprint)->IsEnabled())menu.Append(ID_EditBlueprint,"Edit its blueprint...");
+            if(actionEnabled(ID_EditBlueprint))menu.Append(ID_EditBlueprint,"Edit its blueprint...");
             if(p.list=="Creature List"||p.list=="Placeable List"||p.list=="StoreList")menu.Append(ID_Inventory,templateBacked(p)?"Inventory (shared blueprint)...":"Inventory...");
             if(p.list=="Creature List"||p.list=="Placeable List"||p.list=="Door List")menu.Append(ID_Conversation,"Open conversation...");
-            if(FindWindow(ID_LinkTransition)->IsEnabled())menu.Append(ID_LinkTransition,"Link transition...");
+            if(actionEnabled(ID_LinkTransition))menu.Append(ID_LinkTransition,"Link transition...");
             if(p.list=="Encounter List")menu.Append(ID_EncounterSpawns,"Spawn points...");
-            if(FindWindow(ID_RedrawTrigger)->IsEnabled())menu.Append(ID_RedrawTrigger,"Redraw footprint");
-            if(FindWindow(ID_AddPalette)->IsEnabled())menu.Append(ID_AddPalette,"Add to palette...");
+            if(actionEnabled(ID_RedrawTrigger))menu.Append(ID_RedrawTrigger,"Redraw footprint");
+            if(actionEnabled(ID_AddPalette))menu.Append(ID_AddPalette,"Add to palette...");
         }else menu.Append(ID_CommonProperties,"Edit common properties...");
+        if(single&&actionEnabled(ID_PreviewObject))menu.Append(ID_PreviewObject,"Preview object state...");
+        if(single&&actionEnabled(ID_AuditionSound))menu.Append(ID_AuditionSound,"Play sound sample...");
+        menu.Append(ID_CopyObjects,"Copy objects")->Enable(canCopyObjects());menu.Append(ID_CutObjects,"Cut objects")->Enable(canCopyObjects());
         menu.Append(ID_FrameObject,"Frame selection");
-        for(const auto id:{ID_DuplicateObject,ID_DeleteObject})menu.Append(id,id==ID_DuplicateObject?"Duplicate selection":"Delete selection")->Enable(FindWindow(id)->IsEnabled());
+        for(const auto id:{ID_DuplicateObject,ID_DeleteObject})menu.Append(id,id==ID_DuplicateObject?"Duplicate selection":"Delete selection")->Enable(actionEnabled(id));
         menu.AppendSeparator();
     }
-    menu.Append(wxID_ADD,"Add object here...")->Enable(position.has_value());
+    menu.Append(ID_PasteObjects,"Paste objects here")->Enable(canPasteObjects()&&position.has_value());
+    menu.Append(wxID_ADD,"Add object here...")->Enable(canPlaceObject()&&position.has_value());
     const auto id=canvas_->GetPopupMenuSelectionFromUser(menu,point);
-    if(id==wxID_ADD)addObjectAt(*position);else if(id!=wxID_NONE) {wxCommandEvent event(wxEVT_MENU,id);command(event);}
+    if(id==wxID_ADD)addObjectAt(*position);else if(id==ID_PasteObjects)pasteObjects(*position);else if(id!=wxID_NONE) {wxCommandEvent event(wxEVT_MENU,id);command(event);}
 
 }
 
@@ -3563,6 +3798,16 @@ void ModuleEditor::mapOwners() {
 }
 
 void ModuleEditor::tick() {
+    const auto messages=canvas_->takeDialogueMessages();
+    if(!messages.empty()) {wxString text;for(const auto& message:messages)text+=wxui::toWx(message)+"\n";wxMessageBox(text,"Scene preview",wxOK|wxICON_WARNING,this);}
+    if(soundLoading_.valid()&&soundLoading_.wait_for(std::chrono::seconds(0))==std::future_status::ready) {
+        try {
+            auto sound=soundLoading_.get();
+            if(!soundCancel_->load()) {canvas_->playAreaSoundSample(std::move(sound.sound),sound.sample,std::move(sound.assets));setModuleStatusText(wxui::toWx(canvas_->sceneAudioStatus()));}
+        }catch(const neoshared::bif::JobCancelled&) {}catch(const std::exception& e){if(!soundCancel_->load())wxui::showError(this,e);}
+        updateActions();
+    }
+
     if(loading_.valid()&&loading_.wait_for(std::chrono::seconds(0))==std::future_status::ready) {
         try {
             auto result=loading_.get();
