@@ -490,7 +490,7 @@ public:
             else canvas_->setAreaPlacementPreview({});
             updateActions();
         });
-        palette_->Bind(EVT_BLUEPRINT_PREVIEW,[this](wxCommandEvent&){canvas_->setAreaPlacementModel(palette_->previewWireframe());});
+        palette_->Bind(EVT_BLUEPRINT_PREVIEW,[this](wxCommandEvent&){canvas_->setAreaPlacementModel(palette_->previewModel());});
         palette_->Bind(EVT_BLUEPRINT_COPY,[this](wxCommandEvent&){try {copyBlueprint(false);}catch(const std::exception& e){wxui::showError(this,e);}});
         palette_->Bind(EVT_BLUEPRINT_USES,[this](wxCommandEvent&){try {findInstances(resourceKey(palette_->selectedBlueprint()));}catch(const std::exception& e){wxui::showError(this,e);}});
         palette_->Bind(EVT_BLUEPRINT_UPDATE,[this](wxCommandEvent&){try {updateInstances();}catch(const std::exception& e){wxui::showError(this,e);}});

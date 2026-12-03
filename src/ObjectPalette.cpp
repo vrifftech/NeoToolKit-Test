@@ -314,7 +314,7 @@ void ObjectPalette::selectBlueprint(const std::string& resref,std::uint16_t type
     }
 }
 void ObjectPalette::focusSearch() {search_->SetFocus();}
-std::vector<neomdl::model::Vec3> ObjectPalette::previewWireframe() const {return preview_->wireframe();}
+std::shared_ptr<neomdl::AreaObject> ObjectPalette::previewModel() const {return preview_->placementModel();}
 void ObjectPalette::restrictType(std::uint16_t type) {
     requiredType_=type;const auto kind=std::find_if(kObjectKinds.begin(),kObjectKinds.end(),[&](const auto& kind){return kind.type==type;});
     kind_->SetSelection(int(kind-kObjectKinds.begin())+1);kind_->Disable();

@@ -16,6 +16,8 @@ class wxTextCtrl;
 class wxToggleButton;
 class wxButton;
 
+namespace neomdl {class AreaObject;}
+
 namespace neotoolkit {
 
 class ItemListView;
@@ -76,7 +78,7 @@ public:
     std::uint16_t paintType() const;
     void setPickerMode(const std::string& hint);
     void focusSearch();
-    std::vector<neomdl::model::Vec3> previewWireframe() const;
+    std::shared_ptr<neomdl::AreaObject> previewModel() const;
     void restrictType(std::uint16_t type);
     bool placing() const;
     void stopPlacing();
