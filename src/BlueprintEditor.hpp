@@ -31,6 +31,7 @@ public:
         std::function<void(const std::string&,std::uint16_t)> itemFields;
         std::function<void(const std::string&)> embeddedItem;
         std::function<void()> fields,save,package,undo,redo;
+        std::function<void(const std::string&,std::uint16_t)> openReference;
         std::string saveLabel="Save resources...";
         std::string sourceNote=" — module override; affects instances using this template. Save resources or Package MOD includes edits.";
     };
@@ -46,6 +47,7 @@ public:
     void setSaveLabel(const std::string& label);
     void setHistory(bool undo,bool redo);
     void selectInventory(std::size_t index);
+    void showInventory();
     std::vector<std::filesystem::path> previewPaths() const {return itemPreview_->openPaths();}
 private:
     enum class Kind {Value,Flag,LocalizedText,LocalizedRef,StoreMode};
@@ -93,6 +95,7 @@ public:
     bool applyPending() {return panel_->applyPending();}
     void setHistory(bool undo,bool redo) {panel_->setHistory(undo,redo);}
     void selectInventory(std::size_t index) {panel_->selectInventory(index);}
+    void showInventory() {panel_->showInventory();}
 private:
     BlueprintPanel* panel_{};
 };

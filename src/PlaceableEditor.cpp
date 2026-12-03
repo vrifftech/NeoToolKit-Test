@@ -38,7 +38,7 @@ template<class T> auto number(const neogff::GffStruct& root,const std::string& n
 ObjectEditor::ObjectEditor(wxWindow* parent,std::uint16_t type,Edit edit,Mutate mutate):BlueprintControls(parent,wxID_ANY),edit_(std::move(edit)),mutate_(mutate),type_(type),previewTimer_(this) {
     Bind(wxEVT_TIMER,[this](wxTimerEvent&){tickCreaturePreview();},previewTimer_.GetId());
     auto* box=new wxBoxSizer(wxVERTICAL);auto* split=new wxSplitterWindow(this,wxID_ANY,wxDefaultPosition,wxDefaultSize,wxSP_LIVE_UPDATE);
-    auto* tabs=new wxChoicebook(split,wxID_ANY);wxScrolledWindow* pages[6];wxFlexGridSizer* layouts[6];
+    auto* tabs=tabs_=new wxChoicebook(split,wxID_ANY);wxScrolledWindow* pages[6];wxFlexGridSizer* layouts[6];
     const char* placeableNames[]={"General","Locks / traps","Durability","Scripts"};
     const char* creatureNames[]={"General","Appearance","Stats","Behavior","Scripts","Advanced"};
     const int pageCount=type_==2027?6:4;
@@ -85,6 +85,9 @@ ObjectEditor::ObjectEditor(wxWindow* parent,std::uint16_t type,Edit edit,Mutate 
             tlk->SetToolTip("Remove the embedded English entry so the TLK reference supplies English text. Other translations are preserved.");
             tlk->Bind(wxEVT_BUTTON,[this,name=std::string(name)](wxCommandEvent&){try {if(applyPending()) {mutate_([&](auto& model){useBlueprintTlk(model,name);},"Use TLK for "+name);refresh(*root_);}}catch(const std::exception& e){wxui::showError(this,e);}});
             layout->Add(row,0,wxALL|wxEXPAND,6);
+        } else if(std::string(type)=="ResRef"&&(std::string(name)=="Conversation"||std::string(name).rfind("On",0)==0||std::string(name).rfind("Script",0)==0)) {
+            auto* row=new wxBoxSizer(wxHORIZONTAL);row->Add(control,1,wxEXPAND);auto* open=new wxButton(pane,wxID_ANY,"Open...");addReferenceButton(open);open->Bind(wxEVT_UPDATE_UI,[control](wxUpdateUIEvent& event){event.Enable(control->IsEnabled());});row->Add(open,0,wxLEFT,4);layout->Add(row,0,wxALL|wxEXPAND,6);
+            open->Bind(wxEVT_BUTTON,[this,name=std::string(name),control](wxCommandEvent&){try {if(applyPending())openReference(wxui::toStd(static_cast<wxTextCtrl*>(control)->GetValue()),name=="Conversation"?2029:2009);}catch(const std::exception& e){wxui::showError(this,e);}});
         } else layout->Add(control,0,wxALL|((kind==Kind::Number||kind==Kind::LocalizedRef||kind==Kind::Flag)?int(wxALIGN_LEFT):int(wxEXPAND)),6);
     };
     const auto loc=[&](const char* field,const char* label,int page=0) {
@@ -410,6 +413,11 @@ bool ObjectEditor::commit(std::size_t index) {
     }catch(const std::exception& e){wxui::showError(this,e);return false;}
 }
 
+void ObjectEditor::showInventory() {
+    if(!applyPending())return;
+    if(lists_) {tabs_->SetSelection(tabs_->FindPage(lists_));lists_->showInventory();}
+    else for(std::size_t i=0;i<tabs_->GetPageCount();++i)if(tabs_->GetPageText(i)=="Inventory") {tabs_->SetSelection(i);break;}
+}
 bool ObjectEditor::applyPending() {
     if(lists_&&!lists_->applyPending())return false;
     for(std::size_t i=0;i<rows_.size();++i) {

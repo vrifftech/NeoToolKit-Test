@@ -32,12 +32,19 @@ public:
     virtual bool applyPending()=0;
     virtual void clear()=0;
     virtual std::vector<std::filesystem::path> openPaths() const=0;
+    void setOpenReference(std::function<void(const std::string&,std::uint16_t)> open) {
+        openReference_=std::move(open);for(auto* button:referenceButtons_) {button->Show(bool(openReference_));button->GetParent()->Layout();}
+    }
+    void openReference(const std::string& name,std::uint16_t type) {openReference_(name,type);}
+    void addReferenceButton(wxWindow* button) {referenceButtons_.push_back(button);button->Hide();}
     void setEmbedded(bool embedded,std::function<void(const std::string&)> editItem={}) {embedded_=embedded;editItem_=std::move(editItem);}
     void setResourceContext(std::shared_ptr<neomdl::GameResourceSession> session,
             std::shared_ptr<neoshared::bif::LooseArchiveCatalog> catalog={},std::filesystem::path directory={},std::shared_ptr<ArchiveContext> archive={}) {
         session_=std::move(session);catalog_=std::move(catalog);directory_=std::move(directory);archive_=std::move(archive);
     }
 protected:
+    std::function<void(const std::string&,std::uint16_t)> openReference_;
+    std::vector<wxWindow*> referenceButtons_;
     bool embedded_{};
     std::function<void(const std::string&)> editItem_;
     std::shared_ptr<neomdl::GameResourceSession> session_;

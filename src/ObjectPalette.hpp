@@ -2,9 +2,10 @@
 
 #include "core/GameResourceSession.hpp"
 #include <neoshared/bif/LooseArchiveCatalog.hpp>
-#include <wx/panel.h>
+#include <wx/scrolwin.h>
 #include <wx/dnd.h>
 #include <array>
+#include <set>
 #include "NeoItpPalette.hpp"
 
 class wxChoice;
@@ -18,6 +19,7 @@ class wxButton;
 namespace neotoolkit {
 
 class ItemListView;
+class PalettePreview;
 
 struct ObjectKind {
     std::uint16_t type;
@@ -52,8 +54,12 @@ wxDECLARE_EVENT(EVT_TRIGGER_POLYGON_REQUESTED,wxCommandEvent);
 wxDECLARE_EVENT(EVT_BLUEPRINT_SELECTION_CHANGED,wxCommandEvent);
 wxDECLARE_EVENT(EVT_BLUEPRINT_NEW,wxCommandEvent);
 wxDECLARE_EVENT(EVT_BLUEPRINT_EDIT,wxCommandEvent);
+wxDECLARE_EVENT(EVT_BLUEPRINT_COPY,wxCommandEvent);
+wxDECLARE_EVENT(EVT_BLUEPRINT_USES,wxCommandEvent);
+wxDECLARE_EVENT(EVT_BLUEPRINT_UPDATE,wxCommandEvent);
+wxDECLARE_EVENT(EVT_BLUEPRINT_PREVIEW,wxCommandEvent);
 
-class ObjectPalette final : public wxPanel {
+class ObjectPalette final : public wxScrolledWindow {
 public:
     explicit ObjectPalette(wxWindow* parent,bool inventory=false);
     void setResources(std::shared_ptr<neomdl::GameResourceSession> session,
@@ -70,6 +76,7 @@ public:
     std::uint16_t paintType() const;
     void setPickerMode(const std::string& hint);
     void focusSearch();
+    std::vector<neomdl::model::Vec3> previewWireframe() const;
     void restrictType(std::uint16_t type);
     bool placing() const;
     void stopPlacing();
@@ -95,6 +102,8 @@ private:
     wxStaticText* heightLabel_{};wxStaticText* summary_{};wxStaticText* hint_{};
     wxButton* draw_{};
     wxButton* new_{};wxButton* edit_{};
+    wxChoice* origin_{};PalettePreview* preview_{};
+    std::set<std::pair<std::string,std::uint16_t>> custom_;
     std::vector<wxToggleButton*> types_;
     std::shared_ptr<neomdl::GameResourceSession> active_,selected_;
     std::shared_ptr<neoshared::bif::LooseArchiveCatalog> catalog_;

@@ -136,6 +136,7 @@ ModulePackage collectModulePackage(const ModulePackageSources& sources,const Pat
     for(auto& edit:edits) {const auto key=keyOf(edit.source);entries.insert_or_assign(key,std::move(edit));}
     const auto originalCount=entries.size();std::vector<Key> queue;for(const auto& [key,entry]:entries)queue.push_back(key);
     std::set<std::string> missing;std::vector<std::string> dependencies;
+    std::vector<ModuleIssue> issues;Key origin;std::string referencePath;
     const auto add=[&](const std::string& value,std::uint16_t type,const neomdl::ResourceResolver& resolve,bool required) {
         const Key key{neomdl::resourceKey(value.substr(0,std::min<std::size_t>(value.find('\0'),16))),type};
         if(key.first.empty()||key.first=="****"||entries.count(key))return;
@@ -143,12 +144,12 @@ ModulePackage collectModulePackage(const ModulePackageSources& sources,const Pat
         if(auto source=resolve(key.first,key.second)) {
             missing.erase(filename);dependencies.push_back(filename);queue.push_back(key);
             entries.emplace(key,ModulePackageInput{std::move(*source),resolve});
-        } else if(required)missing.insert(filename);
+        } else if(required) {missing.insert(filename);issues.push_back({origin,referencePath,"Missing reference",filename+" could not be resolved."});}
     };
     constexpr std::array<std::uint16_t,13> gffTypes{{2012,2014,2023,2025,2027,2029,2032,2035,2040,2042,2044,2051,2058}};
     for(std::size_t n=0;sources.collectDependencies&&n<inlineSources.size()+queue.size();++n) {
         const auto& entry=n<inlineSources.size()?inlineSources[n]:entries.at(queue[n-inlineSources.size()]);
-        const auto key=keyOf(entry.source);const auto& resolve=entry.dependencies;
+        const auto key=keyOf(entry.source);const auto& resolve=entry.dependencies;origin=key;referencePath.clear();
         progress("Collecting dependencies: "+entry.source.fileName);
         if(key.second==2010) {
             for(const auto& name:scriptLiterals(entry.source.bytes))
@@ -157,15 +158,17 @@ ModulePackage collectModulePackage(const ModulePackageSources& sources,const Pat
             neogff::GffFile file;file.LoadBytes(entry.source.bytes);
             const auto* flag=dynamic_cast<const neogff::GffByteField*>(file.root()->GetFieldByLabel("UseTemplates"));
             const bool templateGit=key.second==2023&&flag&&flag->value!=0;
-            std::function<void(const neogff::GffStruct&,const std::string&,bool)> walk;
-            walk=[&](const neogff::GffStruct& record,const std::string& context,bool placement) {
+            std::function<void(const neogff::GffStruct&,const std::string&,bool,const std::string&)> walk;
+            walk=[&](const neogff::GffStruct& record,const std::string& context,bool placement,const std::string& path) {
                 if(placement) {
                     const auto kind=std::find_if(kObjectKinds.begin(),kObjectKinds.end(),[&](const auto& value){return context==value.list;});
                     if(kind!=kObjectKinds.end()) {
                         if(record.typeid_!=kind->structure)return;
                         if(templateGit&&kind->type!=2058) {
                             const auto* reference=dynamic_cast<const neogff::GffResRefField*>(record.GetFieldByLabel(kind->reference));
-                            if(reference)add(reference->GetString(),kind->type,resolve,true);
+                            referencePath=path+"\\"+kind->reference;
+                            if(reference&&!reference->GetString().empty())add(reference->GetString(),kind->type,resolve,true);
+                            else issues.push_back({key,referencePath,"Missing reference","Placed object has no blueprint resource name."});
                             return;
                         }
                     }
@@ -174,15 +177,16 @@ ModulePackage collectModulePackage(const ModulePackageSources& sources,const Pat
                     const bool fromTemplate=key.second==2027||key.second==2044||key.second==2051;
                     const auto* reference=dynamic_cast<const neogff::GffResRefField*>(record.GetFieldByLabel(fromTemplate&&context!="Equip_ItemList"?"InventoryRes":"EquippedRes"));
                     if(!fromTemplate&&!reference)reference=dynamic_cast<const neogff::GffResRefField*>(record.GetFieldByLabel("InventoryRes"));
-                    if(reference)add(reference->GetString(),2025,resolve,true);
+                    if(reference) {referencePath=path+"\\"+reference->GetLabel();add(reference->GetString(),2025,resolve,true);}
                     if(fromTemplate||reference)return;
                 }
                 for(const auto& field:record.allFields()) {
+                    const auto fieldPath=path.empty()?field->GetLabel():path+"\\"+field->GetLabel();
                     if(const auto* list=dynamic_cast<const neogff::GffList*>(field.get())) {
-                        for(const auto& child:list->allStructs())walk(*child,list->GetLabel(),key.second==2023 && &record==file.root());
-                    } else if(const auto* child=dynamic_cast<const neogff::GffStruct*>(field.get()))walk(*child,context,false);
+                        for(std::size_t i=0;i<list->count();++i)walk(*list->GetStruct(i),list->GetLabel(),key.second==2023 && &record==file.root(),fieldPath+"\\"+std::to_string(i));
+                    } else if(const auto* child=dynamic_cast<const neogff::GffStruct*>(field.get()))walk(*child,context,false,fieldPath);
                     else if(field->fieldtype==neogff::FIELD_TYPE_RESREF) {
-                        const auto label=field->GetLabel(),name=field->GetString();
+                        referencePath=fieldPath;const auto label=field->GetLabel(),name=field->GetString();
                         if(!templateGit&&label=="Conversation")add(name,2029,resolve,true);
                         else if(!templateGit&&(key.second!=2029||game==neomdl::model::GameVersion::Kotor2||(label!="Script2"&&label!="Active2"))&&
                             (label.find("Script")==0||label.find("Mod_On")==0||label.find("On")==0||
@@ -193,7 +197,7 @@ ModulePackage collectModulePackage(const ModulePackageSources& sources,const Pat
                         }
                     }
                 }
-            };walk(*file.root(),{},false);
+            };walk(*file.root(),{},false,{});
         }
     }
     ModulePackage result;std::size_t scripts=0,dialogues=0;
@@ -204,7 +208,7 @@ ModulePackage collectModulePackage(const ModulePackageSources& sources,const Pat
     report<<"\nUnresolved native references ("<<missing.size()<<"):\n";for(const auto& name:missing)report<<name<<'\n';
     report<<"\nCollected dependencies:\n";for(const auto& name:dependencies)report<<name<<'\n';
     report<<"\nLower-priority archive entries ("<<shadowed.size()<<"):\n";for(const auto& name:shadowed)report<<name<<'\n';
-    result.report=report.str();return result;
+    result.report=report.str();result.issues=std::move(issues);return result;
 }
 
 }

@@ -114,6 +114,9 @@ void BlueprintPanel::buildProperties(std::uint16_t type) {
                     tlk->SetToolTip("Remove only the embedded English override. The TLK reference and other translations are preserved.");
                     tlk->Bind(wxEVT_BUTTON,[this,field](wxCommandEvent&){try {if(applyPending()) {actions_.mutate([&](auto& model){useBlueprintTlk(model,field);},"Use TLK for "+field);refresh(*root_,resolver_); }}catch(const std::exception& e){wxui::showError(this,e);}});
                     grid->Add(row,0,wxEXPAND);
+                } else if(actions_.openReference&&fieldType=="ResRef") {
+                    auto* row=new wxBoxSizer(wxHORIZONTAL);row->Add(control,1,wxEXPAND);auto* open=new wxButton(properties_,wxID_ANY,"Open...");row->Add(open,0,wxLEFT,4);grid->Add(row,0,wxEXPAND);
+                    open->Bind(wxEVT_BUTTON,[this,control](wxCommandEvent&){try {if(applyPending())actions_.openReference(wxui::toStd(static_cast<wxTextCtrl*>(control)->GetValue()),2009);}catch(const std::exception& e){wxui::showError(this,e);}});
                 } else grid->Add(control,0);
             } else box->Add(control,0,wxEXPAND|wxALL,5);
         }
@@ -185,7 +188,7 @@ void BlueprintPanel::open(std::uint16_t type,neomdl::model::GameVersion game,con
             if(object_) {object_->clear();GetSizer()->Detach(object_);object_->Destroy();}
             object_=createBlueprintControls(this,type,actions_.edit,actions_.mutate);GetSizer()->Add(object_,1,wxEXPAND|wxALL,4);
         }
-        object_->setEmbedded(embedded_,actions_.embeddedItem);object_->setResourceContext(session_,catalog_,directory_);object_->Show();object_->Enable();object_->open(root,resolver,game);
+        object_->setOpenReference(actions_.openReference);object_->setEmbedded(embedded_,actions_.embeddedItem);object_->setResourceContext(session_,catalog_,directory_);object_->Show();object_->Enable();object_->open(root,resolver,game);
     } else if(object_) {object_->clear();object_->Hide();}
     itemProperties_->Show(type==2025);
     if(type==2025)itemProperties_->setResources(resolver,session_?session_->installation()->tlkPath:std::filesystem::path{},game);
@@ -283,6 +286,7 @@ bool BlueprintPanel::applyPending() {
 void BlueprintPanel::clear() {for(auto& row:rows_)if(auto* text=dynamic_cast<wxTextCtrl*>(row.control))text->DiscardEdits();root_=nullptr;itemProperties_->clear();preview_->clear();itemPreview_->clear();if(object_)object_->clear();Hide();}
 void BlueprintPanel::setSaveLabel(const std::string& label) {save_->SetLabel(wxui::toWx(label));}
 void BlueprintPanel::setHistory(bool undo,bool redo) {undo_->Enable(undo);redo_->Enable(redo);}
+void BlueprintPanel::showInventory() {if(type_==2027||type_==2044)static_cast<ObjectEditor*>(object_)->showInventory();else if(type_==2051)stock_->SetFocus();}
 void BlueprintPanel::selectInventory(std::size_t index) {stock_->SetItemState(long(index),wxLIST_STATE_SELECTED,wxLIST_STATE_SELECTED);stock_->EnsureVisible(long(index));}
 
 BlueprintEditor::BlueprintEditor(wxWindow* parent,Actions actions)

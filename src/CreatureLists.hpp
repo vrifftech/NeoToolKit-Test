@@ -14,6 +14,7 @@ public:
     void refresh(const neogff::GffStruct& root);
     bool applyPending();
     void clear();
+    void showInventory();
 private:
     struct Column {std::string field,title,type,initial,table;long long minimum{},maximum{};};
     void selectList();

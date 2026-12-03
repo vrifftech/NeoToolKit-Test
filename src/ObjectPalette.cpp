@@ -1,5 +1,7 @@
 #include "ObjectPalette.hpp"
 #include "ItemListView.hpp"
+#include "PalettePreview.hpp"
+#include <wx/wrapsizer.h>
 #include "NeoWxUi.hpp"
 #include <gff/Common.hpp>
 #include <wx/choice.h>
@@ -22,6 +24,10 @@ wxDEFINE_EVENT(EVT_TRIGGER_POLYGON_REQUESTED,wxCommandEvent);
 wxDEFINE_EVENT(EVT_BLUEPRINT_SELECTION_CHANGED,wxCommandEvent);
 wxDEFINE_EVENT(EVT_BLUEPRINT_NEW,wxCommandEvent);
 wxDEFINE_EVENT(EVT_BLUEPRINT_EDIT,wxCommandEvent);
+wxDEFINE_EVENT(EVT_BLUEPRINT_COPY,wxCommandEvent);
+wxDEFINE_EVENT(EVT_BLUEPRINT_USES,wxCommandEvent);
+wxDEFINE_EVENT(EVT_BLUEPRINT_UPDATE,wxCommandEvent);
+wxDEFINE_EVENT(EVT_BLUEPRINT_PREVIEW,wxCommandEvent);
 namespace {
 wxDataFormat blueprintFormat() {return wxDataFormat("application/x-neotoolkit-blueprint");}
 std::vector<std::uint16_t> objectTypes() {
@@ -45,7 +51,7 @@ private:
 };
 }
 
-ObjectPalette::ObjectPalette(wxWindow* parent,bool inventory):wxPanel(parent),inventory_(inventory) {
+ObjectPalette::ObjectPalette(wxWindow* parent,bool inventory):wxScrolledWindow(parent),inventory_(inventory) {
     auto* box=new wxBoxSizer(wxVERTICAL);
     scope_=new wxChoice(this,wxID_ANY);box->Add(scope_,0,wxEXPAND|wxALL,5);
     kind_=new wxChoice(this,wxID_ANY);kind_->Append("All object types");
@@ -89,7 +95,7 @@ ObjectPalette::ObjectPalette(wxWindow* parent,bool inventory):wxPanel(parent),in
     triggerSize_=new wxTextCtrl(settingsPage,wxID_ANY,"2");options->Add(triggerSize_,1,wxEXPAND);
     settingsBox->Add(options,0,wxEXPAND|wxALL,5);settingsPage->SetSizer(settingsBox);
     placementBox->Add(settings,0,wxEXPAND|wxALL,5);
-    settings->Bind(wxEVT_COLLAPSIBLEPANE_CHANGED,[this](wxCollapsiblePaneEvent&){Layout();});
+    settings->Bind(wxEVT_COLLAPSIBLEPANE_CHANGED,[this](wxCollapsiblePaneEvent&){FitInside();Layout();});
     place_=new wxToggleButton(placement,wxID_ANY,"Click map to place");placementBox->Add(place_,0,wxEXPAND|wxLEFT|wxRIGHT|wxBOTTOM,5);
     draw_=new wxButton(placement,wxID_ANY,"Draw polygon footprint");placementBox->Add(draw_,0,wxEXPAND|wxLEFT|wxRIGHT|wxBOTTOM,5);
     placement->SetSizer(placementBox);box->Add(placement,0,wxEXPAND);placement->Show(!inventory_);
@@ -144,13 +150,15 @@ void ObjectPalette::setInventoryResources(std::shared_ptr<neomdl::GameResourceSe
     active_=std::move(session);selected_=active_;inventoryResources_=std::move(resolver);
     scopes_.clear();scope_->Clear();scope_->Append("Current document resources");scope_->SetSelection(0);scope_->Disable();
     blueprints_.clear();for(const auto& name:names)blueprints_.push_back({name,2025,"Current document resources"});
-    itemList_->setResources(inventoryResources_,selected_->installation()->tlkPath,
+    itemList_->setResources(inventoryResources_,neoshared::game::findExistingPathCaseInsensitive(selected_->installation()->installPath/"dialog.tlk"),
         selected_->installation()->id=="kotor2"?neomdl::model::GameVersion::Kotor2:neomdl::model::GameVersion::Kotor1);
     palettes_.reset();categories_.clear();category_->Clear();search_->Enable();view_->Enable();
     if(view_->GetSelection()==1)rebuildCategories();
     filter();
 }
 void ObjectPalette::clear() {
+    if(preview_)preview_->clear();
+    custom_.clear();
     stopPlacing();active_.reset();selected_.reset();blueprints_.clear();scopes_.clear();
     palettes_.reset();categories_.clear();category_->Clear();view_->Disable();
     archiveResources_={};inventoryResources_={};workingResources_={};workingTemplates_={};
@@ -168,7 +176,7 @@ void ObjectPalette::selectScope() {
     rebuild();
 }
 void ObjectPalette::rebuild() {
-    std::map<std::pair<std::string,std::uint16_t>,neomdl::GameResourceEntry> entries;
+    std::map<std::pair<std::string,std::uint16_t>,neomdl::GameResourceEntry> entries;custom_.clear();
     const auto types=inventory_?std::vector<std::uint16_t>{2025}:objectTypes();
     if(scope_->GetSelection()==0) {
         for(const auto& resource:catalog_->resources())if(std::find(types.begin(),types.end(),resource.type)!=types.end())
@@ -184,9 +192,17 @@ void ObjectPalette::rebuild() {
     }
     if(auto mod=selected_->modFolder())for(const auto* entry:mod->resources(selected_->moduleScope()?selected_->moduleScope()->name:std::string{}))
         if(std::find(types.begin(),types.end(),entry->type)!=types.end())entries.insert_or_assign({neomdl::resourceKey(entry->resref),entry->type},neomdl::GameResourceEntry{entry->resref,entry->type,"Mod folder: "+neoshared::pathToUtf8(mod->root())});
-    for(auto& entry:selected_->resources(types))entries.emplace(std::make_pair(entry.resref,entry.type),std::move(entry));
+    for(const auto& [key,entry]:entries)custom_.insert(key);
+    const auto standard=selected_->installationResources(types);std::map<std::pair<std::string,std::uint16_t>,std::string> standardSources;
+    for(const auto& entry:standard)standardSources.emplace(std::make_pair(entry.resref,entry.type),entry.source);
+    for(auto& entry:selected_->resources(types)) {
+        const auto key=std::make_pair(entry.resref,entry.type);const auto base=standardSources.find(key);
+        if(base==standardSources.end()||base->second!=entry.source)custom_.insert(key);
+        entries.emplace(key,std::move(entry));
+    }
     if(scope_->GetSelection()==0&&workingTemplates_)for(auto& entry:workingTemplates_())
-        if(std::find(types.begin(),types.end(),entry.type)!=types.end())entries.insert_or_assign({entry.resref,entry.type},std::move(entry));
+        if(std::find(types.begin(),types.end(),entry.type)!=types.end()) {custom_.insert({entry.resref,entry.type});entries.insert_or_assign({entry.resref,entry.type},std::move(entry));}
+    if(origin_&&origin_->GetSelection()==1) {entries.clear();custom_.clear();for(const auto& entry:standard)entries.emplace(std::make_pair(entry.resref,entry.type),entry);}
     blueprints_.clear();for(auto& [key,entry]:entries)blueprints_.push_back(std::move(entry));
     if(inventory_)itemList_->setResources(selectedResources(),neoshared::game::findExistingPathCaseInsensitive(selected_->installation()->installPath/"dialog.tlk"),
         selected_->installation()->id=="kotor2"?neomdl::model::GameVersion::Kotor2:neomdl::model::GameVersion::Kotor1);
@@ -226,6 +242,7 @@ void ObjectPalette::rebuildCategories() {
     }
     std::map<neoitp::Path,std::size_t> counts;
     for(const auto& entry:blueprints_) {
+        if(origin_&&origin_->GetSelection()>0&&custom_.count({entry.resref,entry.type})!=(origin_->GetSelection()==2))continue;
         if(requiredType_&&entry.type!=*requiredType_)continue;
         neoitp::Path prefix;
         for(const auto& part:palettes_->category(entry.type,entry.resref)) {
@@ -245,6 +262,7 @@ void ObjectPalette::setPickerMode(const std::string& hint) {
     place_->GetParent()->Hide();hint_->SetLabel(wxui::toWx(hint));Layout();
 }
 void ObjectPalette::setPaintPalette() {
+    SetScrollRate(0,FromDIP(12));entries_->SetMinSize(FromDIP(wxSize(-1,110)));
     auto* buttons=new wxGridSizer(3,3,3);
     for(std::size_t i=0;i<kObjectKinds.size();++i) {
         auto* button=new wxToggleButton(this,wxID_ANY,kObjectKinds[i].label,wxDefaultPosition,wxDefaultSize,wxBU_EXACTFIT);
@@ -256,12 +274,25 @@ void ObjectPalette::setPaintPalette() {
         });
     }
     GetSizer()->Insert(0,buttons,0,wxEXPAND|wxALL,5);kind_->Hide();kind_->SetSelection(1);types_.front()->SetValue(true);
-    auto* actions=new wxBoxSizer(wxHORIZONTAL);
-    new_=new wxButton(this,wxID_ANY,"New blueprint...");edit_=new wxButton(this,wxID_ANY,"Edit properties...");
+    auto* actions=new wxWrapSizer(wxHORIZONTAL);
+    new_=new wxButton(this,wxID_ANY,"New blueprint...");edit_=new wxButton(this,wxID_ANY,"Blueprint actions...");
     actions->Add(new_,0,wxRIGHT,5);actions->Add(edit_,0);
     GetSizer()->Insert(1,actions,0,wxLEFT|wxRIGHT|wxBOTTOM,5);
+    origin_=new wxChoice(this,wxID_ANY);origin_->Append("All blueprints");origin_->Append("Standard (game)");origin_->Append("Module / Custom");origin_->SetSelection(0);
+    GetSizer()->Insert(3,origin_,0,wxEXPAND|wxLEFT|wxRIGHT|wxBOTTOM,5);origin_->SetToolTip("Standard shows installation templates. Module / Custom shows module resources and your working blueprints. A standard template remains available here when a module overrides its name.");
+    origin_->Bind(wxEVT_CHOICE,[this](wxCommandEvent&){if(selected_)rebuild();});
+    auto* previewPane=new wxCollapsiblePane(this,wxID_ANY,"Selection preview");auto* previewBox=new wxBoxSizer(wxVERTICAL);
+    preview_=new PalettePreview(previewPane->GetPane(),[this]{wxCommandEvent event(EVT_BLUEPRINT_PREVIEW,GetId());event.SetEventObject(this);ProcessWindowEvent(event);});
+    previewBox->Add(preview_,1,wxEXPAND);previewPane->GetPane()->SetSizer(previewBox);GetSizer()->Add(previewPane,0,wxEXPAND|wxALL,5);
+    previewPane->Bind(wxEVT_COLLAPSIBLEPANE_CHANGED,[this](wxCollapsiblePaneEvent&){FitInside();Layout();});
     new_->Bind(wxEVT_BUTTON,[this](wxCommandEvent&){wxCommandEvent event(EVT_BLUEPRINT_NEW,GetId());event.SetEventObject(this);ProcessWindowEvent(event);});
-    edit_->Bind(wxEVT_BUTTON,[this](wxCommandEvent&){wxCommandEvent event(EVT_BLUEPRINT_EDIT,GetId());event.SetEventObject(this);ProcessWindowEvent(event);});
+    edit_->SetToolTip("Edit or copy this blueprint, find its placed uses, or review updates to selected instances.");
+    edit_->Bind(wxEVT_BUTTON,[this](wxCommandEvent&){
+        wxMenu menu;menu.Append(1,"Edit blueprint...");menu.Append(2,"Create copy...");menu.Append(3,"Find uses...");menu.Append(4,"Update selected instances...");
+        const auto action=GetPopupMenuSelectionFromUser(menu);if(action==wxID_NONE)return;
+        const wxEventType events[]={EVT_BLUEPRINT_EDIT,EVT_BLUEPRINT_COPY,EVT_BLUEPRINT_USES,EVT_BLUEPRINT_UPDATE};
+        wxCommandEvent event(events[action-1],GetId());event.SetEventObject(this);ProcessWindowEvent(event);
+    });
     entries_->Bind(wxEVT_LIST_ITEM_ACTIVATED,[this](wxListEvent&){
         if(place_->IsEnabled()) {place_->SetValue(true);placementModeChanged();}
     });
@@ -271,7 +302,7 @@ void ObjectPalette::setPaintPalette() {
 std::uint16_t ObjectPalette::paintType() const {return kObjectKinds.at(kind_->GetSelection()-1).type;}
 void ObjectPalette::selectBlueprint(const std::string& resref,std::uint16_t type) {
     // Reveal newly created templates even when a prior search/category excludes them.
-    scope_->SetSelection(0);search_->ChangeValue({});
+    scope_->SetSelection(0);search_->ChangeValue({});if(origin_)origin_->SetSelection(0);
     const auto index=std::size_t(std::find_if(kObjectKinds.begin(),kObjectKinds.end(),[type](const auto& k){return k.type==type;})-kObjectKinds.begin());
     kind_->SetSelection(int(index)+1);for(std::size_t i=0;i<types_.size();++i)types_[i]->SetValue(i==index);
     selectScope();
@@ -283,6 +314,7 @@ void ObjectPalette::selectBlueprint(const std::string& resref,std::uint16_t type
     }
 }
 void ObjectPalette::focusSearch() {search_->SetFocus();}
+std::vector<neomdl::model::Vec3> ObjectPalette::previewWireframe() const {return preview_->wireframe();}
 void ObjectPalette::restrictType(std::uint16_t type) {
     requiredType_=type;const auto kind=std::find_if(kObjectKinds.begin(),kObjectKinds.end(),[&](const auto& kind){return kind.type==type;});
     kind_->SetSelection(int(kind-kObjectKinds.begin())+1);kind_->Disable();
@@ -294,6 +326,7 @@ void ObjectPalette::filter() {
     const bool itp=view_->GetSelection()==1;
     for(std::size_t i=0;i<blueprints_.size();++i) {
         const auto& entry=blueprints_[i];
+        if(origin_&&origin_->GetSelection()>0&&custom_.count({entry.resref,entry.type})!=(origin_->GetSelection()==2))continue;
         if(requiredType_&&entry.type!=*requiredType_)continue;
         if((!itp||!types_.empty())&&kind>0&&entry.type!=kObjectKinds.at(kind-1).type)continue;
         std::string paletteText;
@@ -324,6 +357,12 @@ void ObjectPalette::filter() {
 }
 void ObjectPalette::selectionChanged() {
     if(edit_)edit_->Enable(selectedType().has_value());
+    if(preview_) {
+        try {
+            if(selectedType())preview_->open(selectedBlueprint(),selectedResources(),selected_->installation()->id=="kotor2"?neomdl::model::GameVersion::Kotor2:neomdl::model::GameVersion::Kotor1,neoshared::game::findExistingPathCaseInsensitive(selected_->installation()->installPath/"dialog.tlk"));
+            else preview_->clear();
+        }catch(const std::exception& error){preview_->clear();wxui::showError(this,error);}
+    }
     if(!selectedType()&&placing())stopPlacing();
     if(inventory_) {
         const auto row=entries_->GetNextItem(-1,wxLIST_NEXT_ALL,wxLIST_STATE_SELECTED);
@@ -334,6 +373,7 @@ void ObjectPalette::selectionChanged() {
 }
 neomdl::ResourceResolver ObjectPalette::selectedResources() const {
     if(inventoryResources_)return inventoryResources_;
+    if(origin_&&origin_->GetSelection()==1)return selected_->installationResolver();
     auto resolve=selected_->resolver();
     if(scope_->GetSelection()!=0)return resolve;
     if(workingResources_)return workingResources_();

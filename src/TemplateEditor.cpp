@@ -176,6 +176,9 @@ void TemplateEditor::Impl::build() {
             tlk->SetToolTip("Remove only the embedded English override. The TLK reference and other translations are preserved.");
             tlk->Bind(wxEVT_BUTTON,[this,name=f.name](wxCommandEvent&){try {if(apply()) {mutate([&](auto& model){useBlueprintTlk(model,name);},"Use TLK for "+name);refresh();}}catch(const std::exception& e){wxui::showError(&owner,e);}});
             grid->Add(row,0,wxALL|wxEXPAND,5);
+        } else if(f.resourceType==2029||f.resourceType==2010||f.resourceType==2009) {
+            auto* row=new wxBoxSizer(wxHORIZONTAL);row->Add(control,1,wxEXPAND);auto* open=new wxButton(page,wxID_ANY,"Open...");owner.addReferenceButton(open);open->Bind(wxEVT_UPDATE_UI,[control](wxUpdateUIEvent& event){event.Enable(control->IsEnabled());});row->Add(open,0,wxLEFT,4);grid->Add(row,0,wxALL|wxEXPAND,5);
+            open->Bind(wxEVT_BUTTON,[this,i](wxCommandEvent&){try {if(apply())owner.openReference(value(*root,specs[i].name),specs[i].resourceType==2029?2029:2009);}catch(const std::exception& e){wxui::showError(&owner,e);}});
         } else grid->Add(control,0,wxALL|((f.kind==K::Number||f.kind==K::LocalizedRef||f.kind==K::Flag||f.kind==K::Color||f.kind==K::Hours)?int(wxALIGN_LEFT):int(wxEXPAND)),5);
     }
     if(type==2032&&!instanceOverrides) {

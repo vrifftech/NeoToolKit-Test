@@ -115,6 +115,7 @@ const neogff::GffList* CreatureLists::list() const {
     return dynamic_cast<const neogff::GffList*>(root_->GetFieldByLabel(path()));
 }
 
+void CreatureLists::showInventory() {if(applyPending()) {kind_->SetSelection(6);selectList();}}
 void CreatureLists::selectList() {
     invalid_=false;grid_->DisableCellEditControl();columns_.clear();
     switch(kind_->GetSelection()) {

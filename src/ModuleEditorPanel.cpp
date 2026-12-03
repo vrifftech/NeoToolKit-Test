@@ -1,6 +1,9 @@
 #include "ModuleEditorPanel.hpp"
 #include "ObjectPalette.hpp"
 #include "BlueprintWizard.hpp"
+#include "EditorResults.hpp"
+#include "wx/DLGEditorPanel.hpp"
+#include <wx/slider.h>
 #include "AreaControls.hpp"
 #include "ModuleControls.hpp"
 #include "ModulePackage.hpp"
@@ -55,7 +58,7 @@ enum {ID_OpenModule=wxID_HIGHEST+24000,ID_ModuleAssets,ID_RefreshArea,
       ID_SaveResources,ID_SaveModule,ID_FrameArea,ID_FrameObject,ID_DuplicateObject,ID_DeleteObject,ID_SceneReport,ID_AddObject,
       ID_ModuleUndo,ID_ModuleRedo,ID_RedrawTrigger,ID_FinishPolygon,ID_CancelPolygon,ID_PackageModule,ID_EditBlueprint,
       ID_PlaceArrival,ID_LinkTransition,ID_UpdateArchive,ID_ParentArchive,ID_InstanceOverrides,ID_SaveArea,
-      ID_GitProperties,ID_EncounterSpawns,ID_ReplaceTemplate,ID_ViewGff};
+      ID_GitProperties,ID_EncounterSpawns,ID_ReplaceTemplate,ID_ViewGff,ID_FindInstance,ID_DisplayFilters,ID_EditPlacement,ID_CommonProperties,ID_AddPalette,ID_Inventory,ID_Conversation};
 
 bool editableResource(std::uint16_t type) {return type==kAre||type==kIfo||type==kGit;}
 Key resourceKey(const ResourceDocument& source) {
@@ -81,6 +84,31 @@ void setField(neogff::GffStruct& record,std::unique_ptr<neogff::GffField> value)
     auto& fields=record.allFields();
     const auto found=std::find_if(fields.begin(),fields.end(),[&](const auto& field){return field->GetLabel()==value->GetLabel();});
     if(found==fields.end())record.AddField(std::move(value));else *found=std::move(value);
+}
+
+std::vector<std::uint8_t> fieldBytes(const neogff::GffField* field) {
+    if(!field)return {};
+    neogff::GffModel model;model.newFile("UTC");model.gff().root()->AddField(field->Clone());return model.gff().SaveBytes();
+}
+std::string fieldDescription(const neogff::GffField* field) {
+    if(!field)return "(absent)";
+    neogff::GffModel model;model.newFile("UTC");model.gff().root()->AddField(field->Clone());
+    std::string result;for(const auto& row:model.rows())result+=row.path+" ["+row.type+"]: "+row.value+"\n";return result;
+}
+bool placementField(const std::string& label) {
+    static const std::set<std::string> fields{"ObjectId","TemplateResRef","ResRef","InventoryRes","EquippedRes","Tag",
+        "X","Y","Z","XPosition","YPosition","ZPosition","XOrientation","YOrientation","ZOrientation","Bearing","Position","Orientation",
+        "Geometry","SpawnPointList","LinkedTo","LinkedToModule","LinkedToFlags","TransitionDestin","UseTweakColor","TweakColor","GeneratedType"};
+    return fields.count(label)!=0;
+}
+bool commonAuthoringField(const std::string& label) {
+    static const std::set<std::string> fields{"Tag","Conversation","Plot","Static","Useable","HasInventory","FactionID","Faction",
+        "Lockable","Locked","OpenLockDC","CloseLockDC","KeyRequired","KeyName","AutoRemoveKey","Hardness","Min1HP",
+        "TrapDetectable","TrapDisarmable","TrapDetectDC","DisarmDC","TrapFlag","TrapOneShot","TrapType","Active","PlayerOnly",
+        "MaxCreatures","RecCreatures","Respawns","Reset","ResetTime","DifficultyIndex","SpawnOption","Volume","VolumeVrtn",
+        "Positional","Looping","Random","Continuous","RandomPosition","Hours","Times","Interval","IntervalVrtn","MinDistance","MaxDistance",
+        "HasMapNote","MapNoteEnabled","StackSize","MarkUp","MarkDown","BuySellFlag","GoodEvil","PerceptionRange","UseTweakColor","TweakColor"};
+    return fields.count(label)||label.rfind("On",0)==0||label.rfind("Script",0)==0;
 }
 
 struct Resource {
@@ -125,6 +153,7 @@ struct EditState {
     std::map<Key,neomdl::ResourceResolver> origins;
     std::map<std::string,ModulePackageInput> inlineSources;
     std::string area,path,identity,action;
+    std::set<std::string> selection;
     bool preview{true};
 };
 
@@ -152,9 +181,9 @@ public:
         auto* tools=new wxWrapSizer(wxHORIZONTAL);
         const std::pair<int,const char*> actions[]={{ID_OpenModule,"Open module..."},
             {ID_ModuleAssets,"Game resources..."},{ID_RefreshArea,"Refresh 3D"},
-            {ID_AddObject,"Object palette"},{ID_ViewGff,"View GFF"},{ID_PlaceArrival,"Place arrival waypoint"},{ID_GitProperties,"GIT settings..."},
+            {ID_AddObject,"Object palette"},{ID_FindInstance,"Find instances..."},{ID_DisplayFilters,"Display..."},{ID_ViewGff,"View GFF"},{ID_PlaceArrival,"Place arrival waypoint"},{ID_GitProperties,"GIT settings..."},
             {ID_ModuleUndo,"Undo"},{ID_ModuleRedo,"Redo"},
-            {ID_UpdateArchive,"Update parent archive"},{ID_ParentArchive,"Back to archive"},{ID_SaveResources,"Save resources to folder..."},{ID_SaveModule,"Save archive copy..."},{ID_PackageModule,"Package MOD..."},{ID_SceneReport,"Scene report..."}};
+            {ID_UpdateArchive,"Update parent archive"},{ID_ParentArchive,"Back to archive"},{ID_SaveResources,"Save resources to folder..."},{ID_SaveModule,"Save archive copy..."},{ID_PackageModule,"Package MOD..."},{ID_SceneReport,"Verify module..."}};
         for(const auto& action:actions)tools->Add(new wxButton(this,action.first,action.second),0,wxALL,3);
         if(transitionDestination_) {
             FindWindow(ID_OpenModule)->Hide();FindWindow(ID_ModuleAssets)->Hide();
@@ -173,9 +202,11 @@ public:
         areas_=new wxChoice(inspector,wxID_ANY);
         sidebar->Add(areas_,0,wxEXPAND|wxLEFT|wxRIGHT,6);
         objectTabs_=new wxNotebook(inspector,wxID_ANY);
-        auto* objectPage=new wxPanel(objectTabs_);auto* objectBox=new wxBoxSizer(wxVERTICAL);
+        auto* objectPage=new wxScrolledWindow(objectTabs_);objectPage->SetScrollRate(0,FromDIP(12));auto* objectBox=new wxBoxSizer(wxVERTICAL);
         objectBox->Add(new wxStaticText(objectPage,wxID_ANY,"GIT objects / module entry"),0,wxALL,6);
-        objects_=new wxListBox(objectPage,wxID_ANY);
+        objects_=new wxListBox(objectPage,wxID_ANY,wxDefaultPosition,wxDefaultSize,0,nullptr,wxLB_EXTENDED);
+        objects_->SetMinSize(FromDIP(wxSize(-1,110)));
+        objects_->SetToolTip("Ctrl-click or Shift-click to select several objects. Shift-click in the viewport toggles an object in the selection.");
         objectBox->Add(objects_,1,wxEXPAND|wxLEFT|wxRIGHT,6);
         auto* fields=new wxFlexGridSizer(2,4,6);fields->AddGrowableCol(1);
         const char* names[]={"X","Y","Z","Heading (degrees)"};
@@ -190,7 +221,7 @@ public:
         objectBox->Add(apply_,0,wxEXPAND|wxLEFT|wxRIGHT|wxBOTTOM,6);
         auto* objectTools=new wxWrapSizer(wxHORIZONTAL);
         for(const auto& action:std::vector<std::pair<int,const char*>>{{ID_FrameObject,"Frame"},
-                {ID_DuplicateObject,"Duplicate"},{ID_DeleteObject,"Delete"},{ID_RedrawTrigger,"Redraw footprint"},{ID_EditBlueprint,"Edit properties..."},
+                {ID_DuplicateObject,"Duplicate"},{ID_DeleteObject,"Delete"},{ID_RedrawTrigger,"Redraw footprint"},{ID_EditPlacement,"Edit placement..."},{ID_EditBlueprint,"Edit blueprint..."},{ID_CommonProperties,"Common properties..."},{ID_AddPalette,"Add to palette..."},
                 {ID_LinkTransition,"Link transition..."},{ID_InstanceOverrides,"Instance settings..."},
                 {ID_EncounterSpawns,"Spawn points..."},{ID_ReplaceTemplate,"Change template..."}})
             objectTools->Add(new wxButton(objectPage,action.first,action.second),0,wxALL,3);
@@ -359,10 +390,15 @@ public:
             if(!areaControls_->applyPending())return;
             areas_->SetStringSelection(wxui::toWx(selectedArea));
             cameraControls_->stopPreview();cameraControls_->load(nullptr,game_==neomdl::model::GameVersion::Kotor2);
-            selectedPath_.clear();pathOwners_.clear();ownerPaths_.clear();previewCurrent_=false;
+            selectedPath_.clear();selectedPaths_.clear();pathOwners_.clear();ownerPaths_.clear();previewCurrent_=false;
             canvas_->clearArea();rebuildObjects();activateAreaResource();refreshAreaControls();rememberSelection();requestPreview();
         });
-        objects_->Bind(wxEVT_LISTBOX,[this](wxCommandEvent&){selectObject(objects_->GetSelection(),true);rememberSelection();});
+        objects_->Bind(wxEVT_LISTBOX,[this](wxCommandEvent& event){
+            selectedPaths_.clear();wxArrayInt indices;objects_->GetSelections(indices);
+            for(const auto index:indices)if(objectSelectable(placements_.at(index)))selectedPaths_.insert(placements_.at(index).path);
+            const auto active=selectedPaths_.count(placements_.at(event.GetInt()).path)?event.GetInt():selectedPaths_.empty()?wxNOT_FOUND:findPlacement(*selectedPaths_.begin());
+            refreshObjectSelection(active,true);rememberSelection();
+        });
         gizmoTool_->Bind(wxEVT_CHOICE,[this](wxCommandEvent&){
             placingArrival_=false;
             canvas_->cancelAreaPolygon();canvas_->cancelAreaGizmo();palette_->stopPlacing();updateActions();
@@ -450,15 +486,17 @@ public:
         });
         canvas_->Bind(neomdl::ui::EVT_AREA_OWNER_PICKED,[this](wxCommandEvent& event){
             const auto found=ownerPaths_.find(wxui::toStd(event.GetString()));
-            if(found==ownerPaths_.end())selectObject(wxNOT_FOUND,false);
-            else selectObject(findPlacement(found->second),true);
-            rememberSelection();
+            pickedObject(found==ownerPaths_.end()?wxNOT_FOUND:findPlacement(found->second),event.GetExtraLong()!=0);
         });
         palette_->Bind(EVT_OBJECT_PLACEMENT_MODE,[this](wxCommandEvent&){
             if(palette_->placing()) {placingArrival_=false;canvas_->cancelAreaGizmo();objectTabs_->SetSelection(0);showFields(false);}
             else canvas_->setAreaPlacementPreview({});
             updateActions();
         });
+        palette_->Bind(EVT_BLUEPRINT_PREVIEW,[this](wxCommandEvent&){canvas_->setAreaPlacementModel(palette_->previewWireframe());});
+        palette_->Bind(EVT_BLUEPRINT_COPY,[this](wxCommandEvent&){try {copyBlueprint(false);}catch(const std::exception& e){wxui::showError(this,e);}});
+        palette_->Bind(EVT_BLUEPRINT_USES,[this](wxCommandEvent&){try {findInstances(resourceKey(palette_->selectedBlueprint()));}catch(const std::exception& e){wxui::showError(this,e);}});
+        palette_->Bind(EVT_BLUEPRINT_UPDATE,[this](wxCommandEvent&){try {updateInstances();}catch(const std::exception& e){wxui::showError(this,e);}});
         palette_->Bind(EVT_BLUEPRINT_NEW,[this](wxCommandEvent&){try {newBlueprint();}catch(const std::exception& e){wxui::showError(this,e);}});
         palette_->Bind(EVT_BLUEPRINT_EDIT,[this](wxCommandEvent&){try {
             if(blueprintEditor_&&!blueprintEditor_->applyPending())return;
@@ -470,7 +508,7 @@ public:
         }catch(const std::exception& e){wxui::showError(this,e);}});
         canvas_->Bind(neomdl::ui::EVT_AREA_GIZMO,[this](neomdl::ui::AreaGizmoEvent& event){gizmoChanged(event);});
         canvas_->Bind(neomdl::ui::EVT_AREA_MARKER_PICKED,[this](wxCommandEvent& event){
-            selectObject(findPlacement(wxui::toStd(event.GetString())),true);rememberSelection();
+            pickedObject(findPlacement(wxui::toStd(event.GetString())),event.GetExtraLong()!=0);
         });
         canvas_->Bind(neomdl::ui::EVT_AREA_POLYGON,[this](neomdl::ui::AreaPolygonEvent& event){polygonChanged(event);});
         palette_->Bind(EVT_TRIGGER_POLYGON_REQUESTED,[this](wxCommandEvent&){
@@ -511,7 +549,7 @@ public:
             // Let the canvas release its camera-drag capture before opening a menu.
             if(point&&!event.LeftIsDown()&&!event.MiddleIsDown()&&
                     std::abs(event.GetX()-point->x)<=canvas_->FromDIP(4)&&std::abs(event.GetY()-point->y)<=canvas_->FromDIP(4))CallAfter([this,point=*point]{
-                try {showPlacementMenu(point);}catch(const std::exception& e){wxui::showError(this,e);}
+                try {pendingMenu_=point;canvas_->pickAreaObject(point);}catch(const std::exception& e){wxui::showError(this,e);}
             });
         });
         canvas_->Bind(wxEVT_MOUSE_CAPTURE_LOST,[this](wxMouseCaptureLostEvent& event){
@@ -738,7 +776,7 @@ private:
         file->Append(ID_OpenModule,"Open Live Module...");
         file->Append(ID_ModuleAssets,"Game Resources...");
         file->Append(ID_RefreshArea,"Refresh 3D Preview");
-        file->Append(ID_SceneReport,"Scene Report...");
+        file->Append(ID_SceneReport,"Verify Module...");
         file->AppendSeparator();
         file->Append(ID_UpdateArchive,"Update Parent Archive\tCtrl+S");
         file->Append(ID_ParentArchive,"Back to Parent Archive");
@@ -752,10 +790,12 @@ private:
         menus->Append(editMenu_,"Edit");
         auto* objects=new wxMenu;
         objects->Append(ID_AddObject,"Object palette");
+        objects->Append(ID_FindInstance,"Find Instances...\tCtrl+F");objects->Append(ID_DisplayFilters,"Display Filters...");
+        objects->Append(ID_EditPlacement,"Edit This Placement...");objects->Append(ID_CommonProperties,"Edit Common Properties...");objects->Append(ID_AddPalette,"Add Selected Object to Palette...");
         objects->Append(ID_FrameArea,"Frame Area");objects->Append(ID_FrameObject,"Frame Selected Object");
         objects->Append(ID_DuplicateObject,"Duplicate Selected Object");objects->Append(ID_DeleteObject,"Delete Selected Object");
         objects->Append(ID_RedrawTrigger,"Redraw Selected Polygon Footprint");
-        objects->Append(ID_EditBlueprint,"Edit Selected Object Properties...");
+        objects->Append(ID_EditBlueprint,"Edit Its Blueprint...");
         objects->Append(ID_InstanceOverrides,"Edit Selected Instance Settings...");
         objects->Append(ID_PlaceArrival,"Place Arrival Waypoint");
         objects->Append(ID_LinkTransition,"Link Selected Transition...");
@@ -794,7 +834,7 @@ private:
             const auto& list=static_cast<const neogff::GffList&>(*ifo->second.model->gff().root()->GetFieldByLabel("Mod_Area_list"));
             areas_->SetStringSelection(wxui::toWx(list.GetStruct(0)->GetFieldByLabel("Area_Name")->GetString()));
         }
-        selectedPath_.clear();pathOwners_.clear();ownerPaths_.clear();previewCurrent_=false;
+        selectedPath_.clear();selectedPaths_.clear();pendingMenu_.reset();frameAfterPreview_=false;pathOwners_.clear();ownerPaths_.clear();previewCurrent_=false;
         auto document=neomdl::ModelDocument::emptySceneDocument("module-editor:"+title,title,game_);
         canvas_->setDocument(document.get());document_=std::move(document);
         sourceTitle_=title;
@@ -825,7 +865,28 @@ private:
         return templatesDirty_||std::any_of(resources_.begin(),resources_.end(),[](const auto& pair){return pair.second.model->dirty();});
     }
     void rebuildObjects();
-    void selectObject(int index,bool selectField);
+    int selectedObject() const {return findPlacement(selectedPath_);}
+    void selectObject(int index,bool selectField,bool additive=false);
+    void refreshObjectSelection(int index,bool selectField);
+    void pickedObject(int index,bool additive);
+    std::vector<Placement> selectedObjects() const;
+    Vec3 selectionCenter() const;
+    void transformSelection(Vec3 position,float angle);
+    void commonProperties();
+    void frameSelection();
+    void displayFilters();
+    void applyDisplayFilters();
+    bool objectVisible(const Placement& p) const {const auto f=display_.find(p.list);return f==display_.end()||f->second.first;}
+    bool objectSelectable(const Placement& p) const {const auto f=display_.find(p.list);return objectVisible(p)&&(f==display_.end()||f->second.second);}
+    bool templateBacked(const Placement&) const;
+    void editPlacement();
+    void copyBlueprint(bool instance);
+    void updateInstances();
+    void findInstances(std::optional<Key> blueprint={});
+    void navigate(const Key&,const std::string& path,bool frame=true);
+    void verifyModule();
+    void openReference(const std::string&,std::uint16_t);
+    void openConversation();
     int findPlacement(const std::string& path) const {
         for(std::size_t i=0;i<placements_.size();++i)if(placements_[i].path==path)return int(i);
         return wxNOT_FOUND;
@@ -866,7 +927,7 @@ private:
             std::string error;if(!canvas_->applyAreaEnvironmentReplay(std::move(state),error))throw std::runtime_error(error);
         }
     }
-    void previewTransform(const Placement& placement,Vec3 position,float heading);
+    void previewTransform(const Placement& placement,Vec3 position,float heading,bool trigger=true);
     void gizmoChanged(const neomdl::ui::AreaGizmoEvent& event);
     void updateGizmo();
     void beginTriggerDrawing(bool create);
@@ -937,6 +998,7 @@ private:
         placingArrival_=false;
         canvas_->cancelAreaPolygon();
         canvas_->cancelAreaGizmo();
+        pendingMenu_.reset();
         ++revision_;cancel_->store(true);
         if(previewEnabled_) {requested_=true;due_=Clock::now()+std::chrono::milliseconds(200);}
         updateActions();
@@ -952,7 +1014,7 @@ private:
     neomdl::ResourceResolver moduleResources() const;
     void setPaletteResources(ObjectPalette& palette);
     Resource& openBlueprintResource(ResourceDocument source,const neomdl::ResourceResolver& resolver);
-    void editBlueprint();
+    void editBlueprint(bool templateOnly=false);
     void showBlueprintEditor();
     void editInstanceOverrides();
     void refreshBlueprintEditor(bool itemsChanged);
@@ -966,7 +1028,8 @@ private:
         fields_->refreshActiveDocument();updateActions();
     }
     void updateActions() {
-        const bool loaded=!resources_.empty(),selected=objects_->GetSelection()!=wxNOT_FOUND;
+        const bool loaded=!resources_.empty(),selected=selectedObject()!=wxNOT_FOUND;
+        const bool single=selectedPaths_.size()==1;
         enableModuleCommand(ID_SaveArea,resources_.count({areaName(),kAre})!=0);
         palette_->setPlacementEnabled(canPlaceObject());updatePlacementCursor();
         if(!canPlaceObject())canvas_->setAreaPlacementPreview({});
@@ -991,26 +1054,32 @@ private:
         roomsPage_->Enable(previewCurrent_&&!requested_&&!loading_.valid()&&!busy);configureRoomView();
         gridSnap_->Enable(!busy);rotationSnap_->Enable(!busy&&!spatialPage);walkmeshSnap_->Enable(!busy&&!spatialPage);
         FindWindow(ID_FinishPolygon)->Enable(canvas_->areaPolygonDrawing());FindWindow(ID_CancelPolygon)->Enable(canvas_->areaPolygonDrawing());
-        const bool trigger=selected&&(placements_[objects_->GetSelection()].list=="TriggerList"||placements_[objects_->GetSelection()].list=="Encounter List")&&previewCurrent_&&editing;
-        const bool transition=selected&&(placements_[objects_->GetSelection()].list=="Door List"||placements_[objects_->GetSelection()].list=="TriggerList")&&editing&&!transitionDestination_;
+        const bool trigger=single&&selected&&(placements_[selectedObject()].list=="TriggerList"||placements_[selectedObject()].list=="Encounter List")&&previewCurrent_&&editing;
+        const bool transition=single&&selected&&(placements_[selectedObject()].list=="Door List"||placements_[selectedObject()].list=="TriggerList")&&editing&&!transitionDestination_;
         enableModuleCommand(ID_LinkTransition,transition);FindWindow(ID_LinkTransition)->Enable(transition);
         const bool arrival=canPlaceArrival()&&editing;
         enableModuleCommand(ID_PlaceArrival,arrival);FindWindow(ID_PlaceArrival)->Enable(arrival);
         FindWindow(ID_PlaceArrival)->SetLabel(placingArrival_?"Cancel arrival placement":"Place arrival waypoint");
         bool blueprint=false,instanceOverrides=false,replace=false;
         if(selected) {
-            const auto& p=placements_[objects_->GetSelection()];const auto& root=*resources_.at(identityKeys_.at(p.identity)).model->gff().root();
+            const auto& p=placements_[selectedObject()];const auto& root=*resources_.at(identityKeys_.at(p.identity)).model->gff().root();
             const auto* use=dynamic_cast<const neogff::GffByteField*>(root.GetFieldByLabel("UseTemplates"));
             instanceOverrides=use&&use->value&&(p.list=="Door List"||p.list=="TriggerList"||(p.list=="Placeable List"&&game_==neomdl::model::GameVersion::Kotor2));
             blueprint=std::any_of(kObjectKinds.begin(),kObjectKinds.end(),[&](const auto& kind){return p.list==kind.list;});
             replace=blueprint&&use&&use->value&&p.list!="WaypointList";
         }
-        enableModuleCommand(ID_InstanceOverrides,instanceOverrides&&!busy);FindWindow(ID_InstanceOverrides)->Enable(instanceOverrides&&!busy);
+        enableModuleCommand(ID_InstanceOverrides,single&&instanceOverrides&&!busy);FindWindow(ID_InstanceOverrides)->Enable(single&&instanceOverrides&&!busy);
         FindWindow(ID_InstanceOverrides)->SetToolTip("Edit placed transition destinations, K2 door tags, and K2 door/placeable tint. These GIT settings override the blueprint.");
-        enableModuleCommand(ID_EditBlueprint,blueprint&&!busy);FindWindow(ID_EditBlueprint)->Enable(blueprint&&!busy);
-        FindWindow(ID_EditBlueprint)->SetToolTip("Open the specialized properties for this object. Waypoints and inline objects edit this GIT instance; template-backed objects edit their blueprint.");
-        FindWindow(ID_ReplaceTemplate)->Enable(replace&&session_&&!busy);FindWindow(ID_ReplaceTemplate)->SetToolTip(session_?"Choose another blueprint of the same type for this instance. Placement and instance overrides are preserved.":"Choose Game resources to browse replacement templates.");
-        FindWindow(ID_EncounterSpawns)->Enable(selected&&placements_[objects_->GetSelection()].list=="Encounter List"&&!busy);
+                const auto* selectedRecord=blueprint?static_cast<const neogff::GffStruct*>(resources_.at(identityKeys_.at(placements_[selectedObject()].identity)).model->gff().GetFieldByLabel(selectedPath_)):nullptr;
+        const auto* blueprintReference=selectedRecord?selectedRecord->GetFieldByLabel(placements_[selectedObject()].list=="StoreList"?"ResRef":"TemplateResRef"):nullptr;
+        const bool named=blueprintReference&&!blueprintReference->GetString().empty();
+        for(const auto& [id,enabled]:std::vector<std::pair<int,bool>>{{ID_EditBlueprint,single&&blueprint&&named&&!busy},{ID_EditPlacement,single&&selected&&!busy},{ID_CommonProperties,selectedPaths_.size()>1&&!busy},{ID_AddPalette,single&&blueprint&&bool(session_)&&!busy},{ID_FindInstance,loaded&&!busy},{ID_DisplayFilters,loaded&&!busy}}) {
+            enableModuleCommand(id,enabled);FindWindow(id)->Enable(enabled);
+        }
+        FindWindow(ID_FindInstance)->SetToolTip("Search placements across the module by type, tag, blueprint or area. Selecting a result reveals and unlocks its object type.");
+        FindWindow(ID_EditBlueprint)->SetToolTip("Edit the named template. Every placement that references it uses those shared properties.");
+        FindWindow(ID_ReplaceTemplate)->Enable(single&&replace&&session_&&!busy);FindWindow(ID_ReplaceTemplate)->SetToolTip(session_?"Choose another blueprint of the same type for this instance. Placement and instance overrides are preserved.":"Choose Game resources to browse replacement templates.");
+        FindWindow(ID_EncounterSpawns)->Enable(single&&selected&&placements_[selectedObject()].list=="Encounter List"&&!busy);
         FindWindow(ID_EncounterSpawns)->SetToolTip("Add or remove this encounter's spawn points and edit their world positions. K2 also applies their facing.");
         FindWindow(ID_GitProperties)->Enable(resources_.count({areaName(),kGit})&&!busy);
         FindWindow(ID_GitProperties)->SetToolTip("Edit area music, ambience and GIT overrides of ARE properties.");
@@ -1029,9 +1098,10 @@ private:
         const bool archive=loaded&&!archivePath_.empty()&&!busy;
         enableModuleCommand(ID_SaveModule,archive);FindWindow(ID_SaveModule)->Enable(archive);
         for(const auto id:{ID_FrameObject,ID_DuplicateObject,ID_DeleteObject}) {
-            bool enabled=selected&&(id==ID_FrameObject||(editing&&placements_[objects_->GetSelection()].coordinates!=Placement::Coordinates::Entry));
-            if(enabled&&id==ID_DuplicateObject&&placements_[objects_->GetSelection()].list=="CameraList") {
-                const auto& p=placements_[objects_->GetSelection()];
+            const auto group=selectedObjects();
+            bool enabled=selected&&(id==ID_FrameObject||(editing&&std::none_of(group.begin(),group.end(),[](const auto& p){return p.coordinates==Placement::Coordinates::Entry;})));
+            if(enabled&&id==ID_DuplicateObject&&placements_[selectedObject()].list=="CameraList") {
+                const auto& p=placements_[selectedObject()];
                 const auto& root=*resources_.at(identityKeys_.at(p.identity)).model->gff().root();
                 const auto& cameras=static_cast<const neogff::GffList&>(*root.GetFieldByLabel("CameraList"));
                 enabled=cameras.count()<(game_==neomdl::model::GameVersion::Kotor1?50u:70u);
@@ -1039,7 +1109,7 @@ private:
             enableModuleCommand(id,enabled);FindWindow(id)->Enable(enabled);
         }
         apply_->Enable(selected&&editing);for(auto* control:transform_)control->Enable(selected&&editing);
-        if(selected)transform_[3]->Enable(editing&&placements_[objects_->GetSelection()].rotation!=Placement::Rotation::None);
+        if(selected)transform_[3]->Enable(editing&&(!single||placements_[selectedObject()].rotation!=Placement::Rotation::None));
         if(loaded) {
             const auto title=wxui::toWx(sourceTitle_+(dirty()?" *":""));
             sourceLabel_->SetLabel(title);setModuleTitle(title);
@@ -1077,24 +1147,23 @@ private:
             case ID_SaveResources:saveResources();return;
             case ID_SaveModule:saveArchive();return;
             case ID_PackageModule:packageModule(moduleName_);return;
-            case ID_EditBlueprint:editBlueprint();return;
+            case ID_EditBlueprint:editBlueprint(true);return;
+            case ID_EditPlacement:editPlacement();return;
+            case ID_CommonProperties:commonProperties();return;
+            case ID_AddPalette:copyBlueprint(true);return;
+            case ID_FindInstance:findInstances();return;
+            case ID_DisplayFilters:displayFilters();return;
+            case ID_Inventory:if(blueprintEditor_&&!blueprintEditor_->applyPending())return;editBlueprint();blueprintEditor_->showInventory();return;
+            case ID_Conversation:openConversation();return;
             case ID_InstanceOverrides:editInstanceOverrides();return;
             case ID_GitProperties:editGitSettings();return;
             case ID_EncounterSpawns:editEncounterSpawns();return;
             case ID_ReplaceTemplate:replaceTemplate();return;
             case ID_FrameArea:canvas_->frameModel();return;
-            case ID_FrameObject:canvas_->framePosition(placements_.at(objects_->GetSelection()).position,5.0f);return;
+            case ID_FrameObject:frameSelection();return;
             case ID_DuplicateObject:duplicateObject();return;
             case ID_DeleteObject:deleteObject();return;
-            case ID_SceneReport: {
-                std::string report=previewError_;
-                for(const auto& message:canvas_->areaScene().diagnostics())report+=message+"\n";
-                wxDialog dialog(this,wxID_ANY,"Module scene report",wxDefaultPosition,FromDIP(wxSize(750,480)),wxDEFAULT_DIALOG_STYLE|wxRESIZE_BORDER);
-                auto* box=new wxBoxSizer(wxVERTICAL);
-                box->Add(new wxTextCtrl(&dialog,wxID_ANY,wxui::toWx(report),wxDefaultPosition,wxDefaultSize,wxTE_MULTILINE|wxTE_READONLY),1,wxEXPAND|wxALL,8);
-                box->Add(dialog.CreateButtonSizer(wxOK),0,wxALL|wxALIGN_RIGHT,8);
-                dialog.SetSizer(box);wxui::applyTheme(&dialog,dark_);dialog.ShowModal();return;
-            }
+            case ID_SceneReport:verifyModule();return;
             default:
                 if(fields_->ownsCommand(event.GetId()))fields_->dispatch(event);
                 else event.Skip();
@@ -1163,7 +1232,11 @@ private:
     std::map<std::string,std::string> ownerPaths_;
     std::map<std::string,std::set<neomdl::LightOwnerId>> pathOwners_;
     std::string selectedPath_,moduleName_,sourceTitle_,previewError_;
-    std::optional<wxPoint> contextClick_;
+    std::optional<wxPoint> contextClick_,pendingMenu_;
+    std::set<std::string> selectedPaths_;
+    std::map<std::string,std::pair<bool,bool>> display_;
+    float roomCoverage_{1};bool frameAfterPreview_{};
+    std::vector<Placement> groupDrag_;Vec3 groupPivot_{};
     std::shared_ptr<ArchiveContext> parentArchive_;
     GameResources games_;
     std::function<void(const std::filesystem::path&)> openModule_;
@@ -1182,6 +1255,411 @@ private:
     double scale_{1.0};wxTimer timer_;
     Clock::time_point due_,lastFrame_{Clock::now()};
 };
+
+std::vector<Placement> ModuleEditor::selectedObjects() const {
+    std::vector<Placement> result;for(const auto& p:placements_)if(selectedPaths_.count(p.path))result.push_back(p);return result;
+}
+Vec3 ModuleEditor::selectionCenter() const {
+    Vec3 center{};const auto selected=selectedObjects();
+    for(const auto& p:selected) {center.x+=p.position.x;center.y+=p.position.y;center.z+=p.position.z;}
+    if(!selected.empty()) {const auto n=float(selected.size());center.x/=n;center.y/=n;center.z/=n;}return center;
+}
+void ModuleEditor::frameSelection() {
+    const auto center=selectionCenter();float radius=5;
+    for(const auto& p:selectedObjects())radius=std::max(radius,2*std::hypot(p.position.x-center.x,p.position.y-center.y,p.position.z-center.z));
+    canvas_->framePosition(center,radius);
+}
+void ModuleEditor::pickedObject(int index,bool additive) {
+    if(pendingMenu_&&index!=wxNOT_FOUND&&selectedPaths_.count(placements_[index].path))refreshObjectSelection(index,true);
+    else selectObject(index,true,additive);
+    rememberSelection();
+    if(pendingMenu_) {const auto point=*pendingMenu_;pendingMenu_.reset();CallAfter([this,point]{try {showPlacementMenu(point);}catch(const std::exception& e){wxui::showError(this,e);}});}
+}
+bool ModuleEditor::templateBacked(const Placement& p) const {
+    if(p.list=="WaypointList"||p.list=="CameraList"||p.coordinates==Placement::Coordinates::Entry)return false;
+    const auto& root=*resources_.at(identityKeys_.at(p.identity)).model->gff().root();
+    if(p.list=="List"&&storedItemReference(static_cast<const neogff::GffStruct&>(*resources_.at(identityKeys_.at(p.identity)).model->gff().GetFieldByLabel(p.path))))return true;
+    const auto* use=dynamic_cast<const neogff::GffByteField*>(root.GetFieldByLabel("UseTemplates"));return use&&use->value;
+}
+void ModuleEditor::transformSelection(Vec3 position,float angle) {
+    if(blueprintEditor_&&!blueprintEditor_->applyPending())return;
+    const auto selected=selectedObjects();const auto pivot=selectionCenter();
+    const Vec3 delta{position.x-pivot.x,position.y-pivot.y,position.z-pivot.z};
+    if(delta.x==0&&delta.y==0&&delta.z==0&&angle==0)return;
+    rememberSelection();const auto rotation=neomdl::planarTransform(angle,false,false);std::set<Key> changed;
+    try {
+        for(const auto& p:selected) {
+            auto rotated=p;
+            if(angle!=0) {transformPlacement(p,rotation,pivot);rotated.position=rotation.point(p.position,pivot);rotated.heading+=angle;}
+            translatePlacement(rotated,delta);changed.insert(identityKeys_.at(p.identity));
+        }
+    } catch(...) {
+        // A missing inherited footprint must not leave half of a group moved.
+        for(const auto& p:selected) {auto& resource=resources_.at(identityKeys_.at(p.identity));resource.model->gff().LoadBytes(resource.source.bytes);}
+        if(blueprintEditor_)blueprintEditor_->clear();
+        updateDirty();fields_->refreshActiveDocument();rebuildObjects();requestPreview();throw;
+    }
+    for(const auto& key:changed)stage(resources_.at(key));
+    fields_->refreshActiveDocument();rebuildObjects();recordEdit("Transform selected objects");requestPreview();
+}
+void ModuleEditor::applyDisplayFilters() {
+    std::set<neomdl::LightOwnerId> hidden,locked,rooms;
+    for(const auto& p:placements_)if(const auto found=pathOwners_.find(p.path);found!=pathOwners_.end()) {
+        if(!objectVisible(p))hidden.insert(found->second.begin(),found->second.end());
+        if(!objectSelectable(p))locked.insert(found->second.begin(),found->second.end());
+    }
+    for(const auto& room:canvas_->areaScene().rooms())if(room.runtime) {
+        rooms.insert(room.runtime->ownerId());
+        for(std::size_t i=0;i<room.document->references().size();++i)rooms.insert(room.runtime->ownerId(i));
+    }
+    if(roomCoverage_==0)hidden.insert(rooms.begin(),rooms.end());
+    const auto trigger=display_.find("TriggerList");
+    canvas_->setAreaEditorVisibility(std::move(hidden),std::move(locked),std::move(rooms),roomCoverage_,trigger==display_.end()||trigger->second.first);
+    for(auto it=selectedPaths_.begin();it!=selectedPaths_.end();) {
+        const auto index=findPlacement(*it);if(index==wxNOT_FOUND||!objectSelectable(placements_[index]))it=selectedPaths_.erase(it);else ++it;
+    }
+    refreshObjectSelection(selectedPaths_.count(selectedPath_)?selectedObject():selectedPaths_.empty()?wxNOT_FOUND:findPlacement(*selectedPaths_.begin()),false);
+}
+void ModuleEditor::displayFilters() {
+    wxDialog dialog(this,wxID_ANY,"Viewport display",wxDefaultPosition,FromDIP(wxSize(430,560)),wxDEFAULT_DIALOG_STYLE|wxRESIZE_BORDER);
+    auto* box=new wxBoxSizer(wxVERTICAL);auto* grid=new wxFlexGridSizer(3,6,12);grid->AddGrowableCol(0);
+    for(const auto* heading:{"Object type","Visible","Selectable"})grid->Add(new wxStaticText(&dialog,wxID_ANY,heading));
+    std::vector<std::pair<std::string,std::string>> kinds;for(const auto& kind:kObjectKinds)kinds.push_back({kind.list,kind.label});kinds.push_back({"CameraList","Cameras"});kinds.push_back({"","Module entry"});
+    for(const auto& [list,label]:kinds) {
+        auto& state=display_.try_emplace(list,true,true).first->second;grid->Add(new wxStaticText(&dialog,wxID_ANY,wxui::toWx(label)));
+        auto* visible=new wxCheckBox(&dialog,wxID_ANY,{});visible->SetValue(state.first);grid->Add(visible);
+        auto* selectable=new wxCheckBox(&dialog,wxID_ANY,{});selectable->SetValue(state.second);grid->Add(selectable);
+        const auto changed=[this,list,visible,selectable](wxCommandEvent&){display_[list]={visible->GetValue(),selectable->GetValue()};applyDisplayFilters();};
+        visible->Bind(wxEVT_CHECKBOX,changed);selectable->Bind(wxEVT_CHECKBOX,changed);
+    }
+    box->Add(grid,1,wxEXPAND|wxALL,12);box->Add(new wxStaticText(&dialog,wxID_ANY,"Room geometry: hidden to solid"),0,wxLEFT|wxRIGHT,12);
+    auto* coverage=new wxSlider(&dialog,wxID_ANY,int(roomCoverage_*100),0,100,wxDefaultPosition,wxDefaultSize,wxSL_HORIZONTAL|wxSL_LABELS);box->Add(coverage,0,wxEXPAND|wxALL,12);
+    coverage->SetToolTip("Fade room surfaces to see objects behind walls. This changes only the editor display.");
+    coverage->Bind(wxEVT_SLIDER,[this,coverage](wxCommandEvent&){roomCoverage_=float(coverage->GetValue())/100;applyDisplayFilters();});
+    auto* restore=new wxButton(&dialog,wxID_ANY,"Show and unlock all");box->Add(restore,0,wxALL,8);
+    restore->Bind(wxEVT_BUTTON,[&](wxCommandEvent&){display_.clear();roomCoverage_=1;applyDisplayFilters();dialog.EndModal(wxID_OK);});
+    box->Add(dialog.CreateButtonSizer(wxOK),0,wxALL|wxALIGN_RIGHT,8);dialog.SetSizer(box);wxui::applyTheme(&dialog,dark_);dialog.ShowModal();
+}
+void ModuleEditor::editPlacement() {
+    const auto& p=placements_.at(selectedObject());
+    if(!templateBacked(p)&&p.coordinates!=Placement::Coordinates::Entry&&p.list!="CameraList") {editBlueprint();return;}
+    if(p.list=="CameraList") {objectTabs_->SetSelection(objectTabs_->FindPage(cameraControls_));return;}
+    objectTabs_->SetSelection(0);showFields(false);transform_[0]->SetFocus();
+    if(FindWindow(ID_InstanceOverrides)->IsEnabled())editInstanceOverrides();
+}
+
+void ModuleEditor::commonProperties() {
+    if(blueprintEditor_&&!blueprintEditor_->applyPending())return;
+    const auto selected=selectedObjects();
+    struct Row {std::string label,value;std::uint32_t type;bool mixed{};};std::vector<Row> rows;
+    const auto record=[&](const Placement& p)->const neogff::GffStruct& {
+        return static_cast<const neogff::GffStruct&>(*resources_.at(identityKeys_.at(p.identity)).model->gff().GetFieldByLabel(p.path));
+    };
+    if(std::any_of(selected.begin(),selected.end(),[](const auto& p){return p.list=="CameraList"||p.coordinates==Placement::Coordinates::Entry;}))
+        throw std::runtime_error("Select placed game objects for common properties. Cameras and the module entry use their own controls.");
+    for(const auto& field:record(selected.front()).allFields()) {
+        const auto label=field->GetLabel();if(!commonAuthoringField(label)||field->fieldtype>neogff::FIELD_TYPE_RESREF)continue;
+        Row row{label,field->GetString(),field->fieldtype};bool common=true;
+        for(const auto& p:selected) {
+            // Template-based records only read these authoring overrides from the GIT.
+            if(templateBacked(p)&&!(game_==neomdl::model::GameVersion::Kotor2&&
+                ((p.list=="Door List"&&label=="Tag")||((p.list=="Door List"||p.list=="Placeable List")&&(label=="UseTweakColor"||label=="TweakColor"))))) {common=false;break;}
+            const auto* value=record(p).GetFieldByLabel(label);
+            if(!value||value->fieldtype!=row.type) {common=false;break;}
+            row.mixed|=fieldBytes(value)!=fieldBytes(field.get());
+        }
+        if(common)rows.push_back(std::move(row));
+    }
+    if(rows.empty()) {wxMessageBox("These placements have no common editable fields. Shared blueprint properties are edited through Edit blueprint.","Common properties",wxOK|wxICON_INFORMATION,this);return;}
+    wxDialog dialog(this,wxID_ANY,"Common placement properties",wxDefaultPosition,FromDIP(wxSize(680,520)),wxDEFAULT_DIALOG_STYLE|wxRESIZE_BORDER);
+    auto* box=new wxBoxSizer(wxVERTICAL);box->Add(new wxStaticText(&dialog,wxID_ANY,"Only checked fields are applied to all selected placements."),0,wxALL,8);
+    auto* grid=new wxGrid(&dialog,wxID_ANY);grid->CreateGrid(int(rows.size()),3);grid->SetColLabelValue(0,"Apply");grid->SetColLabelValue(1,"Field");grid->SetColLabelValue(2,"Value");grid->SetColFormatBool(0);
+    grid->SetColSize(0,FromDIP(60));grid->SetColSize(1,FromDIP(210));grid->SetColSize(2,FromDIP(320));
+    for(std::size_t i=0;i<rows.size();++i) {grid->SetCellValue(i,0,{});grid->SetCellValue(i,1,wxui::toWx(rows[i].label));grid->SetReadOnly(i,1);grid->SetCellValue(i,2,rows[i].mixed?"Multiple values":wxui::toWx(rows[i].value));}
+    grid->Bind(wxEVT_GRID_CELL_CHANGED,[&](wxGridEvent& e){if(e.GetCol()==2)grid->SetCellValue(e.GetRow(),0,"1");e.Skip();});
+    box->Add(grid,1,wxEXPAND|wxALL,8);box->Add(dialog.CreateButtonSizer(wxOK|wxCANCEL),0,wxALIGN_RIGHT|wxALL,8);dialog.SetSizer(box);wxui::applyTheme(&dialog,dark_);
+    std::map<Key,std::unique_ptr<neogff::GffModel>> changed;
+    dialog.Bind(wxEVT_BUTTON,[&](wxCommandEvent&){try {
+        grid->SaveEditControlValue();changed.clear();
+        for(std::size_t i=0;i<rows.size();++i)if(grid->GetCellValue(i,0)=="1") {
+            const auto value=wxui::toStd(grid->GetCellValue(i,2));
+            if(rows[i].mixed&&value=="Multiple values")throw std::runtime_error("Enter a value for "+rows[i].label+" before applying it.");
+            for(const auto& p:selected) {
+                const auto key=identityKeys_.at(p.identity);auto& model=changed[key];
+                if(!model) {model=std::make_unique<neogff::GffModel>();model->gff().LoadBytes(resources_.at(key).source.bytes);}
+                model->setValue(p.path+"\\"+rows[i].label,value);
+            }
+        }
+        dialog.EndModal(wxID_OK);
+    }catch(const std::exception& e){wxui::showError(&dialog,e);}},wxID_OK);
+    if(dialog.ShowModal()!=wxID_OK||changed.empty())return;
+    rememberSelection();if(blueprintEditor_)blueprintEditor_->clear();for(auto& [key,model]:changed) {auto& resource=resources_.at(key);resource.model->gff().LoadBytes(model->gff().SaveBytes());resource.model->gff().dirty(true);stage(resource);}
+    fields_->refreshActiveDocument();rebuildObjects();recordEdit("Edit common placement properties");requestPreview();
+}
+
+void ModuleEditor::copyBlueprint(bool instance) {
+    if(blueprintEditor_&&!blueprintEditor_->applyPending())return;
+    palette_->stopPlacing();ResourceDocument source;auto resolver=moduleResources();bool inlineInventory=false;
+    if(instance) {
+        const auto& p=placements_.at(selectedObject());const auto& kind=*std::find_if(kObjectKinds.begin(),kObjectKinds.end(),[&](const auto& k){return p.list==k.list;});
+        const auto& resource=resources_.at(identityKeys_.at(p.identity));const auto& record=static_cast<const neogff::GffStruct&>(*resource.model->gff().GetFieldByLabel(p.path));
+        neogff::GffModel model;model.newFile(kind.type==2025?"UTI":kind.type==2051?"UTM":blueprintType(kind.type).signature);
+        const auto* ref=record.GetFieldByLabel(kind.reference);
+        const auto* item=kind.type==2025?storedItemReference(record):nullptr;
+        if(templateBacked(p)||item) {
+            const auto name=item?item->GetString():ref->GetString();auto blueprint=resolver(name,kind.type);
+            if(!blueprint)throw std::runtime_error("Missing blueprint: "+name+"."+neomdl::resourceExtension(kind.type));
+            model.gff().LoadBytes(blueprint->bytes);
+            // Preserve the instance authoring overrides in the new independent blueprint.
+            if(game_==neomdl::model::GameVersion::Kotor2)for(const auto* label:{"Tag","UseTweakColor","TweakColor"})
+                if((p.list=="Door List"||(p.list=="Placeable List"&&std::string(label)!="Tag")))if(const auto* field=record.GetFieldByLabel(label))setField(*model.gff().root(),field->Clone());
+        } else {for(const auto& field:record.allFields())model.gff().root()->AddField(field->Clone());inlineInventory=true;}
+        clearStoredObjectIds(*model.gff().root());
+        auto& fields=model.gff().root()->allFields();fields.erase(std::remove_if(fields.begin(),fields.end(),[](const auto& field){return placementField(field->GetLabel())&&field->GetLabel()!="Tag"&&field->GetLabel()!="UseTweakColor"&&field->GetLabel()!="TweakColor";}),fields.end());
+        source=resource.source;source.type=kind.type;source.fileName=(ref?ref->GetString():"object")+"."+neomdl::resourceExtension(kind.type);source.bytes=model.gff().SaveBytes();
+    } else {source=palette_->selectedBlueprint();resolver=palette_->selectedResources();}
+    auto created=runBlueprintWizard(this,source.type,[this](ObjectPalette& picker){setPaletteResources(picker);},moduleResources(),NewBlueprint{std::move(source),resolver,true});
+    if(!created)return;
+    if(inlineInventory) {
+        neogff::GffFile file;file.LoadBytes(created->source.bytes);std::map<Key,ResourceDocument> items;std::size_t counter=1;
+        for(const auto* label:{"ItemList","Equip_ItemList"})if(auto* list=static_cast<neogff::GffList*>(file.root()->GetFieldByLabel(label)))
+            for(auto& entry:list->allStructs())if(!storedItemReference(*entry)) {
+                neogff::GffModel item;item.newFile("UTI");
+                for(const auto& field:entry->allFields())if(field->GetLabel()!="Repos_PosX"&&field->GetLabel()!="Repos_PosY"&&field->GetLabel()!="Infinite")item.gff().root()->AddField(field->Clone());
+                clearStoredObjectIds(*item.gff().root());std::string name;
+                do {const auto suffix="_i"+std::to_string(counter++);name=resourceKey(created->source).first.substr(0,16-suffix.size())+suffix;}while(created->resources(name,2025)||items.count({name,2025}));
+                setField(*item.gff().root(),std::make_unique<neogff::GffResRefField>("TemplateResRef",name));
+                auto source=created->source;source.type=2025;source.fileName=name+".uti";source.identity="module-copy-item:"+neoshared::pathToUtf8(staging_)+"/"+source.fileName;source.bytes=item.gff().SaveBytes();
+                items.emplace(Key{name,2025},std::move(source));
+                auto reference=std::make_unique<neogff::GffStruct>();reference->typeid_=entry->typeid_;
+                for(const auto* field:{"Repos_PosX","Repos_PosY","Infinite"})if(const auto* value=entry->GetFieldByLabel(field))reference->AddField(value->Clone());
+                reference->AddField(std::make_unique<neogff::GffResRefField>(std::string(label)=="Equip_ItemList"?"EquippedRes":"InventoryRes",name));entry=std::move(reference);
+            }
+        created->source.bytes=file.SaveBytes();
+        created->resources=[items=std::make_shared<const std::map<Key,ResourceDocument>>(std::move(items)),base=created->resources](const std::string& name,std::uint16_t type)->std::optional<ResourceDocument> {
+            if(const auto found=items->find({neomdl::resourceKey(name),type});found!=items->end())return found->second;
+            return base(name,type);
+        };
+    }
+    rememberSelection();const auto type=created->source.type;
+    created->source.identity="module-import:new:"+neoshared::pathToUtf8(staging_)+"/"+created->source.fileName;
+    const auto name=importTemplate(std::move(created->source),created->resources);recordEdit(instance?"Add selected object to palette":"Copy blueprint",false);palette_->selectBlueprint(name,type);
+    if(created->editProperties) {auto resolve=moduleResources();auto& resource=openBlueprintResource(resolve(name,type).value(),resolve);blueprintKey_=resourceKey(resource.source);blueprintType_=type;blueprintPath_.clear();showBlueprintEditor();}
+}
+
+void ModuleEditor::findInstances(std::optional<Key> blueprint) {
+    if(blueprintEditor_&&!blueprintEditor_->applyPending())return;
+    std::vector<EditorResult> rows;std::vector<std::pair<Key,std::string>> targets;const auto resolver=moduleResources();std::map<Key,std::string> tags;
+    for(const auto& [key,resource]:resources_)if(key.second==kGit) {
+        const auto& root=*resource.model->gff().root();const auto* use=root.GetFieldByLabel("UseTemplates");const bool templates=use&&use->GetString()!="0";
+        for(const auto& kind:kObjectKinds)if(const auto* list=static_cast<const neogff::GffList*>(root.GetFieldByLabel(kind.list)))
+            for(std::size_t i=0;i<list->count();++i) {
+                const auto& record=*list->GetStruct(i);const auto* item=kind.type==2025?storedItemReference(record):nullptr;
+                const auto* ref=item?item:record.GetFieldByLabel(kind.reference);const auto name=ref?neomdl::resourceKey(ref->GetString()):std::string{};
+                if(blueprint&&*blueprint!=Key{name,kind.type})continue;
+                const auto* tag=record.GetFieldByLabel("Tag");std::string value=tag?tag->GetString():std::string{};
+                const bool linked=(templates&&kind.type!=2058)||item;
+                if(linked&&!(game_==neomdl::model::GameVersion::Kotor2&&kind.type==2042&&tag)) {
+                    const Key templateKey{name,kind.type};auto found=tags.find(templateKey);
+                    if(found==tags.end()) {
+                        std::string resolved;
+                        if(auto source=resolver(name,kind.type)) {neogff::GffFile file;file.LoadBytes(source->bytes);if(const auto* field=file.root()->GetFieldByLabel("Tag"))resolved=field->GetString();}
+                        else resolved="Missing blueprint";
+                        found=tags.emplace(templateKey,std::move(resolved)).first;
+                    }
+                    value=found->second;
+                }
+                const auto path=std::string(kind.list)+"\\"+std::to_string(i);
+                rows.push_back({kind.label,name.empty()?"(inline)":name+"."+neomdl::resourceExtension(kind.type),key.first+" / "+path,value+(linked?" [shared blueprint]":" [inline placement]")});targets.push_back({key,path});
+            }
+        if(!blueprint)if(const auto* cameras=static_cast<const neogff::GffList*>(root.GetFieldByLabel("CameraList")))for(std::size_t i=0;i<cameras->count();++i) {
+            const auto path="CameraList\\"+std::to_string(i);const auto* id=cameras->GetStruct(i)->GetFieldByLabel("CameraID");
+            rows.push_back({"Cameras","",key.first+" / "+path,id?"Camera "+id->GetString():"Camera"});targets.push_back({key,path});
+        }
+    }
+    if(auto chosen=showEditorResults(this,blueprint?"Find blueprint uses":"Find instances",rows,{"Type","Blueprint","Area / placement","Tag / relationship"},"Select and frame"))navigate(targets[*chosen].first,targets[*chosen].second);
+}
+
+void ModuleEditor::navigate(const Key& key,const std::string& path,bool frame) {
+    if(!areaControls_->applyPending())return;
+    if(blueprintEditor_&&!blueprintEditor_->applyPending())return;
+    if(key.second==2009||key.second==2010||key.second==2029) {openReference(key.first,key.second==2010?2009:key.second);return;}
+    auto found=resources_.find(key);
+    if(found==resources_.end()) {auto resolver=moduleResources();auto source=resolver(key.first,key.second);if(!source)throw std::runtime_error("Resource no longer resolves: "+key.first+"."+neomdl::resourceExtension(key.second));openBlueprintResource(std::move(*source),resolver);found=resources_.find(key);}
+    if(key.second==kGit||key.second==kAre) {
+        const bool changed=areaName()!=key.first;
+        if(changed) {
+            cameraControls_->stopPreview();cameraControls_->load(nullptr,game_==neomdl::model::GameVersion::Kotor2);
+            areas_->SetStringSelection(wxui::toWx(key.first));selectedPath_.clear();selectedPaths_.clear();pathOwners_.clear();ownerPaths_.clear();previewCurrent_=false;canvas_->clearArea();
+            rebuildObjects();refreshAreaControls();requestPreview();
+        }
+        if(key.second==kGit) {
+            auto index=findPlacement(path);
+            if(index==wxNOT_FOUND)for(std::size_t i=0;i<placements_.size();++i)if(path.rfind(placements_[i].path+"\\",0)==0) {index=int(i);break;}
+            if(index!=wxNOT_FOUND) {
+                display_[placements_[index].list]={true,true};selectObject(index,true);applyDisplayFilters();
+                if(frame) {if(previewCurrent_)frameSelection();else frameAfterPreview_=true;}
+            }
+        }
+    }
+    fields_->activateResource(found->second.source.identity);fields_->selectField(path);
+    if(!frame)showFields(true);
+    rememberSelection();
+}
+
+void ModuleEditor::updateInstances() {
+    if(blueprintEditor_&&!blueprintEditor_->applyPending())return;
+    const auto source=palette_->selectedBlueprint();const auto key=resourceKey(source);
+    neogff::GffFile blueprint;blueprint.LoadBytes(source.bytes);neogff::GffFile baseline;
+    const auto effective=moduleResources()(key.first,key.second);
+    if(!effective||effective->bytes!=source.bytes)throw std::runtime_error("This blueprint is shadowed by another resource in the current module. Select its Module / Custom version, or create an independent copy and change the placement's template.");
+    ByteSnapshot previous;for(const auto& state:history_)if(const auto found=state.bytes.find(key);found!=state.bytes.end()) {previous=found->second;break;}
+    const bool known=bool(previous);if(known)baseline.LoadBytes(*previous);
+    struct Change {Placement placement;std::string field,before,after;const neogff::GffField* replacement;bool inherited;};std::vector<Change> changes;
+    std::size_t shared=0,matched=0;
+    for(const auto& p:selectedObjects()) {
+        const auto kind=std::find_if(kObjectKinds.begin(),kObjectKinds.end(),[&](const auto& k){return p.list==k.list;});
+        if(kind==kObjectKinds.end()||kind->type!=key.second)continue;
+        const auto& record=static_cast<const neogff::GffStruct&>(*resources_.at(identityKeys_.at(p.identity)).model->gff().GetFieldByLabel(p.path));
+        const auto* ref=kind->type==2025&&storedItemReference(record)?storedItemReference(record):record.GetFieldByLabel(kind->reference);
+        if(!ref||neomdl::resourceKey(ref->GetString())!=key.first)continue;
+        ++matched;if(templateBacked(p)) {++shared;continue;}
+        std::set<std::string> labels;for(const auto& f:blueprint.root()->allFields())labels.insert(f->GetLabel());
+        if(known)for(const auto& f:baseline.root()->allFields())labels.insert(f->GetLabel());
+        for(const auto& label:labels) {
+            if(placementField(label))continue;
+            const auto* next=blueprint.root()->GetFieldByLabel(label),*current=record.GetFieldByLabel(label),*old=known?baseline.root()->GetFieldByLabel(label):nullptr;
+            const auto nextBytes=fieldBytes(next),oldBytes=fieldBytes(old),currentBytes=fieldBytes(current);
+            if(nextBytes==currentBytes||(known&&nextBytes==oldBytes))continue;
+            changes.push_back({p,label,fieldDescription(current),fieldDescription(next),next,known&&currentBytes==oldBytes});
+        }
+    }
+    if(changes.empty()) {
+        wxMessageBox(!matched?"Select placements of this blueprint first.":shared==matched?"All selected uses reference the blueprint directly. Its changes are already inherited; placement overrides remain unchanged.":"The selected inline placements have no blueprint changes to apply.","Update selected instances",wxOK|wxICON_INFORMATION,this);return;
+    }
+    wxDialog dialog(this,wxID_ANY,"Review blueprint updates",wxDefaultPosition,FromDIP(wxSize(950,650)),wxDEFAULT_DIALOG_STYLE|wxRESIZE_BORDER);
+    auto* box=new wxBoxSizer(wxVERTICAL);
+    auto* note=new wxStaticText(&dialog,wxID_ANY,wxui::toWx(std::to_string(shared)+" selected placements inherit this blueprint directly. Checked rows below match the earlier template. Overrides and values without a known baseline are unchecked. Position, facing, tags, transitions and footprints are preserved."));note->Wrap(FromDIP(890));box->Add(note,0,wxALL|wxEXPAND,8);
+    auto* grid=new wxGrid(&dialog,wxID_ANY);grid->CreateGrid(int(changes.size()),4);grid->SetColFormatBool(0);
+    const char* headings[]={"Apply","Placement","Field","Current relationship"};const int widths[]={60,280,210,300};
+    for(int col=0;col<4;++col) {grid->SetColLabelValue(col,headings[col]);grid->SetColSize(col,FromDIP(widths[col]));}
+    for(std::size_t i=0;i<changes.size();++i) {const auto& c=changes[i];grid->SetCellValue(i,0,c.inherited?"1":"");grid->SetCellValue(i,1,wxui::toWx(c.placement.path));grid->SetCellValue(i,2,wxui::toWx(c.field));grid->SetCellValue(i,3,c.inherited?"Matches earlier blueprint":known?"Placement override":"No earlier blueprint available");for(int col=1;col<4;++col)grid->SetReadOnly(i,col);}
+    box->Add(grid,1,wxEXPAND|wxALL,8);auto* details=new wxTextCtrl(&dialog,wxID_ANY,{},wxDefaultPosition,FromDIP(wxSize(-1,200)),wxTE_MULTILINE|wxTE_READONLY);box->Add(details,0,wxEXPAND|wxLEFT|wxRIGHT,8);
+    const auto detail=[&](int row){const auto& c=changes.at(row);details->ChangeValue(wxui::toWx("CURRENT\n"+c.before+"\nPROPOSED\n"+c.after));};detail(0);
+    grid->Bind(wxEVT_GRID_SELECT_CELL,[&](wxGridEvent& event){detail(event.GetRow());event.Skip();});
+    box->Add(dialog.CreateButtonSizer(wxOK|wxCANCEL),0,wxALIGN_RIGHT|wxALL,8);dialog.SetSizer(box);static_cast<wxButton*>(dialog.FindWindow(wxID_OK))->SetLabel("Apply checked changes");wxui::applyTheme(&dialog,dark_);
+    if(dialog.ShowModal()!=wxID_OK)return;
+    grid->SaveEditControlValue();rememberSelection();std::set<Key> changed;
+    for(std::size_t i=0;i<changes.size();++i)if(grid->GetCellValue(i,0)=="1") {
+        const auto& c=changes[i];const auto target=identityKeys_.at(c.placement.identity);auto& resource=resources_.at(target);
+        auto& record=static_cast<neogff::GffStruct&>(*resource.model->gff().GetFieldByLabel(c.placement.path));
+        if(c.replacement)setField(record,c.replacement->Clone());else record.DeleteField(c.field);
+        resource.model->gff().dirty(true);changed.insert(target);
+    }
+    if(changed.empty())return;
+    if(blueprintEditor_)blueprintEditor_->clear();
+    for(const auto& target:changed)stage(resources_.at(target));
+    fields_->refreshActiveDocument();rebuildObjects();recordEdit("Update selected instances");requestPreview();
+}
+
+void ModuleEditor::openConversation() {
+    if(blueprintEditor_&&!blueprintEditor_->applyPending())return;
+    const auto& p=placements_.at(selectedObject());const auto& record=static_cast<const neogff::GffStruct&>(*resources_.at(identityKeys_.at(p.identity)).model->gff().GetFieldByLabel(p.path));
+    const neogff::GffStruct* root=&record;neogff::GffFile blueprint;
+    if(templateBacked(p)) {
+        const auto& kind=*std::find_if(kObjectKinds.begin(),kObjectKinds.end(),[&](const auto& k){return p.list==k.list;});const auto* ref=record.GetFieldByLabel(kind.reference);
+        auto source=moduleResources()(ref->GetString(),kind.type);if(!source)throw std::runtime_error("Missing blueprint: "+ref->GetString());blueprint.LoadBytes(source->bytes);root=blueprint.root();
+    }
+    const auto* ref=root->GetFieldByLabel("Conversation");if(!ref||ref->GetString().empty())throw std::runtime_error("This object has no conversation assigned.");
+    openReference(ref->GetString(),2029);
+}
+
+void ModuleEditor::openReference(const std::string& name,std::uint16_t type) {
+    if(name.empty()||name=="****")throw std::runtime_error("Enter a resource name first.");
+    const auto resolver=moduleResources();auto source=resolver(name,type);
+    if(!source)throw std::runtime_error(type==2009?"Script source is unavailable: "+name+".nss. A compiled .ncs cannot be edited as source.":"Missing conversation: "+name+".dlg");
+    const auto key=resourceKey(*source);std::vector<std::uint8_t> bytes;
+    wxDialog dialog(this,wxID_ANY,wxui::toWx(source->fileName+" / "+moduleName_),wxDefaultPosition,FromDIP(wxSize(1120,760)),wxDEFAULT_DIALOG_STYLE|wxRESIZE_BORDER);
+    auto* box=new wxBoxSizer(wxVERTICAL);wxTextCtrl* text=nullptr;neodlg::ui::DLGEditorPanel* editor=nullptr;std::unique_ptr<wxMenuBar> menus;
+    if(type==2029) {
+        neomodules::Context context;context.embedded=true;context.compact=true;context.resolveResource=resolver;context.captureResourceResolver=[resolver]{return [resolver](const std::string& name,std::uint16_t type,const neoshared::bif::JobControl& job){neomdl::ResourceLoadScope loading(job);return resolver(name,type);};};
+        context.closeRequested=[&]{dialog.EndModal(wxID_CANCEL);};
+        editor=neodlg::ui::createEditorPanel(&dialog,std::move(context));if(!editor->openResource(*source))throw std::runtime_error("Could not open "+source->fileName);
+        if(session_) {editor->activeModel()->loadTlk(neoshared::game::findExistingPathCaseInsensitive(session_->installation()->installPath/"dialog.tlk"));editor->refreshActiveDocument();}
+        menus=editor->takeMenus();auto* tools=new wxBoxSizer(wxHORIZONTAL);
+        for(std::size_t i=0;i<menus->GetMenuCount();++i) {
+            const auto title=menus->GetMenuLabelText(i);
+            if(title=="File"||title=="Import"||title=="Export")continue;
+            auto* button=new wxButton(&dialog,wxID_ANY,title);auto* menu=menus->GetMenu(i);tools->Add(button,0,wxALL,3);
+            button->Bind(wxEVT_BUTTON,[editor,menu](wxCommandEvent&){editor->PopupMenu(menu);});
+        }
+        box->Add(tools,0,wxEXPAND);box->Add(editor,1,wxEXPAND);editor->setAppearance(dark_,scale_);
+    } else {
+        box->Add(new wxStaticText(&dialog,wxID_ANY,"Source edits must be compiled into .ncs before the game uses them."),0,wxALL,8);
+        text=new wxTextCtrl(&dialog,wxID_ANY,wxString::From8BitData(reinterpret_cast<const char*>(source->bytes.data()),source->bytes.size()),wxDefaultPosition,wxDefaultSize,wxTE_MULTILINE|wxTE_DONTWRAP);
+        text->SetFont(wxFontInfo(10).Family(wxFONTFAMILY_TELETYPE));box->Add(text,1,wxEXPAND|wxALL,8);
+    }
+    box->Add(dialog.CreateButtonSizer(wxOK|wxCANCEL),0,wxALIGN_RIGHT|wxALL,8);dialog.SetSizer(box);static_cast<wxButton*>(dialog.FindWindow(wxID_OK))->SetLabel("Apply to module");
+    dialog.Bind(wxEVT_BUTTON,[&](wxCommandEvent&){try {
+        if(editor) {
+            if(!editor->applyPending())return;
+            auto* model=editor->activeModel();if(!model)throw std::runtime_error("The conversation has been closed. Cancel to return to the module.");
+            bytes=model->gff().SaveBytes();
+        } else {
+            const auto value=text->GetValue();const auto raw=value.To8BitData();
+            if(wxString::From8BitData(raw.data(),raw.length())!=value)throw std::runtime_error("Script source contains characters outside its single-byte encoding.");
+            bytes.assign(raw.data(),raw.data()+raw.length());
+        }
+        dialog.EndModal(wxID_OK);
+    }catch(const std::exception& e){wxui::showError(&dialog,e);}},wxID_OK);
+    dialog.Bind(wxEVT_CHAR_HOOK,[&](wxKeyEvent& event){if(event.ControlDown()&&event.GetKeyCode()=='S') {wxCommandEvent save(wxEVT_BUTTON,wxID_OK);dialog.GetEventHandler()->ProcessEvent(save);}else event.Skip();});
+    wxui::applyTheme(&dialog,dark_);const auto result=dialog.ShowModal();
+    // NeoDLG keeps raw pointers to its menus until the panel is destroyed.
+    if(editor) {box->Detach(editor);delete editor;}
+    if(result!=wxID_OK||bytes==source->bytes)return;
+    rememberSelection();
+    if(type==2029) {
+        auto& resource=openBlueprintResource(*source,resolver);resource.model->gff().LoadBytes(bytes);resource.model->gff().dirty(true);stage(resource);fields_->refreshActiveDocument();
+    } else {
+        source->bytes=std::move(bytes);source->identity="module-import:script:"+neoshared::pathToUtf8(staging_)+"/"+source->fileName;source->sourcePath.clear();source->priority=neoshared::ResourcePriority::Working;
+        addedTemplates_.insert_or_assign(key,std::move(*source));templateOrigins_.insert_or_assign(key,resolver);
+    }
+    recordEdit(type==2029?"Edit conversation":"Edit script source",false);setModuleStatusText("Updated "+key.first+"."+neomdl::resourceExtension(type)+" in this module. Save the module to write it.");
+}
+
+void ModuleEditor::verifyModule() {
+    if(!areaControls_->applyPending())return;
+    if(blueprintEditor_&&!blueprintEditor_->applyPending())return;
+    const auto resolver=moduleResources();std::vector<ModulePackageInput> edits,inlineSources;
+    if(parentArchive_)for(const auto& [key,source]:*parentArchive_->members)edits.push_back({source,resolver});
+    for(const auto& [key,resource]:resources_)edits.push_back({resource.source,resolver});
+    for(const auto& [key,source]:addedTemplates_)edits.push_back({source,templateOrigins_.at(key)});
+    for(const auto& [identity,input]:inlineSources_)inlineSources.push_back(input);
+    ModulePackage package;
+    {
+        wxProgressDialog progress("Verify module","Checking resource references...",100,this,wxPD_APP_MODAL|wxPD_ELAPSED_TIME);
+        package=collectModulePackage({},localDirectory_,std::move(edits),inlineSources,resolver,game_,[&](const auto& label){progress.Pulse(wxui::toWx(label));});
+    }
+    auto issues=std::move(package.issues);const Key area{areaName(),kGit};
+    if(!previewError_.empty())issues.push_back({area,{},"Scene error",previewError_});
+    if(previewCurrent_) {
+        const auto& scene=canvas_->areaScene();
+        for(const auto& p:scene.placements()) {
+            const std::string list=p.kind==neomdl::AreaObjectKind::Creature?"Creature List":p.kind==neomdl::AreaObjectKind::Door?"Door List":"Placeable List";
+            for(const auto& problem:p.diagnostics)issues.push_back({area,list+"\\"+std::to_string(p.sourceIndex),"Object diagnostic",problem});
+        }
+        for(const auto& problem:scene.diagnostics())issues.push_back({area,{},"Scene diagnostic",problem});
+        for(const auto& dependency:scene.dependencies())if(dependency.status==neomdl::DependencyStatus::Failed) {
+            Key resource=area;for(const auto& [key,input]:resources_)if(input.source.identity==dependency.requester) {resource=key;break;}
+            issues.push_back({resource,{},"Resource error",dependency.resref+"."+neomdl::resourceExtension(dependency.type)+": "+dependency.error});
+        }
+    }
+    if(issues.empty()) {
+        wxMessageBox(previewCurrent_?"No unresolved native references or current scene diagnostics were found. Runtime-generated resource names still require in-game verification.":"No unresolved native references were found. Load or refresh the 3D view to check scene diagnostics as well.","Verify module",wxOK|wxICON_INFORMATION,this);return;
+    }
+    std::vector<EditorResult> rows;for(const auto& issue:issues)rows.push_back({issue.category,issue.resource.first+"."+neomdl::resourceExtension(issue.resource.second),issue.path,issue.message});
+    if(auto chosen=showEditorResults(this,"Module verification",rows,{"Category","Resource","Field / placement","Problem"},"Go to source"))navigate(issues[*chosen].resource,issues[*chosen].path,false);
+}
 
 void ModuleEditor::refreshCameraControls() {
     const auto resource=resources_.find({areaName(),kGit});
@@ -1208,9 +1686,9 @@ void ModuleEditor::addCamera() {
     neomdl::AreaCameraRecord camera;camera.sourceIndex=list.count();camera.cameraId=0;
     std::set<std::int32_t> ids;for(const auto& entry:cameraControls_->records())ids.insert(entry.cameraId);
     while(ids.count(camera.cameraId))++camera.cameraId;
-    if(objects_->GetSelection()!=wxNOT_FOUND)camera.position=placements_.at(objects_->GetSelection()).position;
+    if(selectedObject()!=wxNOT_FOUND)camera.position=placements_.at(selectedObject()).position;
     auto record=std::make_unique<neogff::GffStruct>();record->typeid_=14;list.AddStruct(std::move(record));
-    selectedPath_="CameraList\\"+std::to_string(camera.sourceIndex);editCamera(camera,true);
+    selectedPath_="CameraList\\"+std::to_string(camera.sourceIndex);selectedPaths_={selectedPath_};editCamera(camera,true);
     objectTabs_->SetSelection(objectTabs_->FindPage(cameraControls_));
 }
 
@@ -1225,7 +1703,7 @@ void ModuleEditor::editGitSettings() {
 
 void ModuleEditor::replaceTemplate() {
     if(blueprintEditor_&&!blueprintEditor_->applyPending())return;
-    const auto p=placements_.at(objects_->GetSelection());
+    const auto p=placements_.at(selectedObject());
     const auto& kind=*std::find_if(kObjectKinds.begin(),kObjectKinds.end(),[&](const auto& kind){return p.list==kind.list;});
     wxDialog dialog(this,wxID_ANY,"Change placed object's template",wxDefaultPosition,FromDIP(wxSize(780,620)),wxDEFAULT_DIALOG_STYLE|wxRESIZE_BORDER);
     auto* box=new wxBoxSizer(wxVERTICAL);box->Add(new wxStaticText(&dialog,wxID_ANY,"Placement and instance overrides are preserved."),0,wxALL,8);
@@ -1243,7 +1721,7 @@ void ModuleEditor::replaceTemplate() {
 }
 
 void ModuleEditor::editEncounterSpawns() {
-    const auto p=placements_.at(objects_->GetSelection());auto spatial=encounterSpatial(p);
+    const auto p=placements_.at(selectedObject());auto spatial=encounterSpatial(p);
     if(!spatial.spawns)spatial.spawns=std::make_unique<neogff::GffList>("SpawnPointList");
     const auto bytes=[](const neogff::GffList& list){neogff::GffModel model;model.newFile("GIT");model.gff().root()->AddField(list.Clone());return model.gff().SaveBytes();};
     const auto before=bytes(*spatial.spawns);const bool k2=game_==neomdl::model::GameVersion::Kotor2;
@@ -1307,7 +1785,7 @@ void ModuleEditor::setPaletteResources(ObjectPalette& palette) {
             entries.insert_or_assign(key,neomdl::GameResourceEntry{key.first,key.second,source.sourceDescription});
         };
         if(parentArchive_)for(const auto& [key,source]:*parentArchive_->members)add(key,source);
-        for(const auto& [key,resource]:resources_)add(key,resource.source);
+        for(const auto& [key,resource]:resources_)if(const auto original=parentBytes_.find(key);original==parentBytes_.end()||*original->second!=resource.source.bytes)add(key,resource.source);
         for(const auto& [key,source]:addedTemplates_)add(key,source);
         std::vector<neomdl::GameResourceEntry> templates;
         for(auto& [key,entry]:entries)templates.push_back(std::move(entry));
@@ -1351,15 +1829,15 @@ Resource& ModuleEditor::openBlueprintResource(ResourceDocument source,const neom
     return resource;
 }
 
-void ModuleEditor::editBlueprint() {
+void ModuleEditor::editBlueprint(bool templateOnly) {
     if(blueprintEditor_&&!blueprintEditor_->applyPending())return;
-    const auto& p=placements_.at(objects_->GetSelection());
+    const auto& p=placements_.at(selectedObject());
     const auto& kind=*std::find_if(kObjectKinds.begin(),kObjectKinds.end(),[&](const auto& k){return p.list==k.list;});
     const auto& root=*resources_.at(identityKeys_.at(p.identity)).model->gff().root();
     const auto& record=*static_cast<const neogff::GffList&>(*root.GetFieldByLabel(p.list)).GetStruct(p.index);
     auto resolver=moduleResources();const auto* templates=dynamic_cast<const neogff::GffByteField*>(root.GetFieldByLabel("UseTemplates"));
     blueprintType_=kind.type;blueprintPath_.clear();
-    if(kind.type!=2058&&templates&&templates->value) {
+    if(templateOnly||(kind.type!=2058&&templates&&templates->value)) {
         const auto name=neomdl::resourceKey(record.GetFieldByLabel(kind.reference)->GetString());
         auto source=resolver(name,kind.type);if(!source)throw std::runtime_error("Missing blueprint: "+name);
         auto& resource=openBlueprintResource(std::move(*source),resolver);blueprintKey_=resourceKey(resource.source);
@@ -1375,6 +1853,7 @@ void ModuleEditor::showBlueprintEditor() {
     auto& resource=resources_.at(blueprintKey_);
     if(!blueprintEditor_) {
         BlueprintEditor::Actions actions;
+        actions.openReference=[this](const auto& name,std::uint16_t type){openReference(name,type);};
         actions.edit=[this](const std::string& path,const std::string& type,const std::string& value,const std::string& label){
             rememberSelection();auto& resource=resources_.at(blueprintKey_);
             const auto target=blueprintPath_.empty()?path:blueprintPath_+"\\"+path;editBlueprintField(*resource.model,target,type,value);
@@ -1433,7 +1912,7 @@ void ModuleEditor::showBlueprintEditor() {
 
 void ModuleEditor::editInstanceOverrides() {
     if(blueprintEditor_&&!blueprintEditor_->applyPending())return;
-    const auto p=placements_.at(objects_->GetSelection());auto& resource=resources_.at(identityKeys_.at(p.identity));
+    const auto p=placements_.at(selectedObject());auto& resource=resources_.at(identityKeys_.at(p.identity));
     const auto type=std::uint16_t(p.list=="Door List"?2042:p.list=="Placeable List"?2044:2032);
     const auto& record=static_cast<const neogff::GffStruct&>(*resource.model->gff().GetFieldByLabel(p.path));
     auto resolver=moduleResources();const auto name=record.GetFieldByLabel("TemplateResRef")->GetString();
@@ -1502,7 +1981,7 @@ EditState ModuleEditor::captureEdit(const std::string& action) const {
     state.imports=importedTemplates_;
     state.origins=templateOrigins_;
     state.inlineSources=inlineSources_;
-    state.area=areaName();state.path=selectedPath_;state.identity=fields_->activeResourceIdentity();state.action=action;
+    state.area=areaName();state.path=selectedPath_;state.selection=selectedPaths_;state.identity=fields_->activeResourceIdentity();state.action=action;
     return state;
 }
 
@@ -1528,7 +2007,7 @@ void ModuleEditor::editModuleAreaList(ModuleControls::AreaAction action,std::siz
 void ModuleEditor::rememberSelection() {
     if(history_.empty())return;
     auto& state=history_[historyIndex_];
-    state.area=areaName();state.path=selectedPath_;state.identity=fields_->activeResourceIdentity();
+    state.area=areaName();state.path=selectedPath_;state.selection=selectedPaths_;state.identity=fields_->activeResourceIdentity();
 }
 
 void ModuleEditor::updateDirty() {
@@ -1550,11 +2029,12 @@ void ModuleEditor::recordEdit(const std::string& action,bool preview) {
     if(state.bytes==current.bytes&&state.walkmeshes==current.walkmeshes&&state.imports==current.imports&&sameTemplates)return;
     const bool importsChanged=state.imports!=current.imports;
     bool itemsChanged;const bool blueprint=blueprintChanged(current,itemsChanged);
+    const bool paletteChanged=std::any_of(resources_.begin(),resources_.end(),[&](const auto& entry){return !editableResource(entry.first.second)&&(!current.bytes.count(entry.first)||entry.second.snapshot!=current.bytes.at(entry.first));});
     history_.erase(history_.begin()+historyIndex_+1,history_.end());
     history_.push_back(std::move(state));++historyIndex_;
     updateDirty();updateActions();
     if(blueprint)refreshBlueprintEditor(itemsChanged);
-    if(importsChanged)palette_->refreshResources();
+    if(importsChanged||blueprint||paletteChanged)palette_->refreshResources();
 }
 
 void ModuleEditor::restoreEdit(std::size_t index) {
@@ -1607,17 +2087,18 @@ void ModuleEditor::restoreEdit(std::size_t index) {
     addedTemplates_=state.templates;addedTemplates_.merge(walkmeshResources);walkmeshSnapshots_=state.walkmeshes;importedTemplates_=state.imports;
     templateOrigins_=state.origins;
     inlineSources_=state.inlineSources;
-    historyIndex_=index;selectedPath_=state.path;
+    historyIndex_=index;selectedPath_=state.path;selectedPaths_=state.selection;
     const auto areaChanged=areaName()!=state.area;areas_->SetStringSelection(wxui::toWx(state.area));
     if(areaChanged) {canvas_->clearArea();previewCurrent_=false;ownerPaths_.clear();pathOwners_.clear();}
     updateDirty();fields_->activateResource(state.identity);fields_->refreshActiveDocument();rebuildObjects();refreshAreaControls();
-    const auto selected=objects_->GetSelection();
-    if(selected!=wxNOT_FOUND&&placements_[selected].identity==state.identity)selectObject(selected,true);
+    const auto selected=selectedObject();
+    if(selected!=wxNOT_FOUND&&placements_[selected].identity==state.identity)refreshObjectSelection(selected,true);
     selecting_=false;restoreWalkmeshes();
     if(spatialOnly) {restoreRoomVisibility();updateActions();}
     else if(metadataOnly)updateActions();else requestPreview();
     if(blueprint)refreshBlueprintEditor(itemsChanged);
-    if(current.imports!=state.imports)palette_->refreshResources();
+    const bool paletteChanged=std::any_of(resources_.begin(),resources_.end(),[&](const auto& entry){return !editableResource(entry.first.second)&&(!current.bytes.count(entry.first)||entry.second.snapshot!=current.bytes.at(entry.first));});
+    if(current.imports!=state.imports||blueprint||paletteChanged)palette_->refreshResources();
     setModuleStatusText(wxui::toWx(index==0?"Restored the original module resources.":"Restored: "+state.action));
 }
 
@@ -1662,19 +2143,22 @@ void ModuleEditor::updateGizmo() {
         } else gizmoHint_->SetLabel(objectTabs_->GetCurrentPage()==roomsPage_?"Rooms: click a boundary edge to inspect its connection. Drag to orbit; right-drag to pan.":"Walkmesh: click or box-select faces or vertices. Alt-drag orbits; right-drag pans.");
         gizmoHint_->SetToolTip(gizmoHint_->GetLabel());return;
     }
-    const auto selected=objects_->GetSelection();
-    const bool ready=sceneReady&&!palette_->placing()&&selected!=wxNOT_FOUND;
+    const auto selected=selectedObject();
+    const bool ready=sceneReady&&!palette_->placing()&&selected!=wxNOT_FOUND&&objectSelectable(placements_[selected]);
     std::vector<neomdl::ui::AreaEditorMarker> markers;
     if(sceneReady)for(const auto& p:placements_) {
+        if(!objectVisible(p))continue;
         using Kind=neomdl::ui::AreaMarkerKind;
         if(p.list=="WaypointList")markers.push_back({p.path,Kind::Waypoint,p.position});
         if(p.list=="SoundList")markers.push_back({p.path,Kind::Sound,p.position});
         if(p.list=="CameraList")markers.push_back({p.path,Kind::Camera,p.position});
         if(p.list=="List")markers.push_back({p.path,Kind::Item,p.position});
         if(p.list=="Encounter List")markers.push_back({p.path,Kind::Encounter,p.position});
+        if(p.list=="TriggerList")markers.push_back({p.path,Kind::Trigger,p.position});
         if(p.list=="StoreList")markers.push_back({p.path,Kind::Store,p.position});
         if(p.coordinates==Placement::Coordinates::Entry)markers.push_back({p.path,Kind::Entry,p.position});
     }
+    for(auto& marker:markers) {const auto& p=placements_.at(findPlacement(marker.path));marker.selectable=objectSelectable(p);marker.selected=selectedPaths_.count(marker.path)!=0;}
     canvas_->setAreaMarkers(std::move(markers),selectedPath_);
     const auto tool=gizmoTool_->GetSelection();
     auto mode=tool<3?static_cast<neomdl::ui::AreaGizmoMode>(tool):neomdl::ui::AreaGizmoMode::None;
@@ -1688,19 +2172,20 @@ void ModuleEditor::updateGizmo() {
                 const auto fields=fieldsOf(*point);footprint.push_back({spatial.origin.x+scalar(fields,"X"),spatial.origin.y+scalar(fields,"Y"),spatial.origin.z+scalar(fields,"Z")});
             }
     }
+    if(selectedPaths_.size()>1)footprint.clear();
     encounterFootprint_=footprint;
     const bool sound=ready&&placements_[selected].list=="SoundList";
     if(sound)for(const auto& record:canvas_->areaScene().sounds())if(record.sourceIndex==placements_[selected].index&&record.positional&&record.maximumDistance>0) {
         for(unsigned i=0;i<48;++i) {const float angle=float(i)*6.28318530718f/48;footprint.push_back({record.position.x+std::cos(angle)*record.maximumDistance,record.position.y+std::sin(angle)*record.maximumDistance,record.position.z});}
     }
-    canvas_->setAreaPolygon(std::move(footprint),tool==3&&ready&&!sound);
+    canvas_->setAreaPolygon(std::move(footprint),tool==3&&ready&&!sound&&selectedPaths_.size()==1);
     if(ready) {
         const auto& p=placements_[selected];
-        if(mode==neomdl::ui::AreaGizmoMode::Rotate&&p.rotation==Placement::Rotation::None) {
+        if(selectedPaths_.size()==1&&mode==neomdl::ui::AreaGizmoMode::Rotate&&p.rotation==Placement::Rotation::None) {
             canvas_->setAreaGizmo(neomdl::ui::AreaGizmoMode::None);
             gizmoHint_->SetLabel("This object has no heading field. Use Move or edit its orientation in Fields.");return;
         }
-        canvas_->setAreaGizmo(mode,p.position,p.heading);
+        canvas_->setAreaGizmo(mode,selectedPaths_.size()>1?selectionCenter():p.position,selectedPaths_.size()>1?0.0f:p.heading);
     } else canvas_->setAreaGizmo(neomdl::ui::AreaGizmoMode::None);
     gizmoHint_->SetLabel(tool==3?"Select a trigger or encounter, then drag its yellow vertices. Redraw footprint replaces the polygon.":mode==neomdl::ui::AreaGizmoMode::Move?
         "Drag X (red), Y (green), Z (blue), or the center for XY. Esc cancels.":
@@ -1712,11 +2197,11 @@ void ModuleEditor::updateGizmo() {
 void ModuleEditor::beginTriggerDrawing(bool create) {
     palette_->stopPlacing();canvas_->cancelAreaGizmo();canvas_->cancelAreaPolygon();rememberSelection();
     drawingNewTrigger_=create;gizmoTool_->SetSelection(3);canvas_->setAreaGizmo(neomdl::ui::AreaGizmoMode::None);
-    const bool encounter=create?palette_->selectedType()==2040:placements_.at(objects_->GetSelection()).list=="Encounter List";
+    const bool encounter=create?palette_->selectedType()==2040:placements_.at(selectedObject()).list=="Encounter List";
     const auto limit=encounter?std::optional<std::size_t>{}:std::optional<std::size_t>{neomdl::ui::kAreaTriggerVertexLimit};
     if(create) {
         const auto options=palette_->placementOptions();canvas_->beginAreaPolygon(options.planeZ,options.zOffset,limit);
-    } else canvas_->beginAreaPolygon(placements_.at(objects_->GetSelection()).position.z,0,limit);
+    } else canvas_->beginAreaPolygon(placements_.at(selectedObject()).position.z,0,limit);
 }
 
 void ModuleEditor::writeTriggerGeometry(const Placement& p,const std::vector<Vec3>& points,int vertex) {
@@ -1759,7 +2244,7 @@ void ModuleEditor::polygonChanged(const neomdl::ui::AreaPolygonEvent& event) {
             if(event.phase==neomdl::ui::AreaGizmoPhase::Commit) {
                 if(drawingNewTrigger_)insertObject(*palette_,event.points.front(),palette_->placementOptions(),event.points);
                 else {
-                    const auto p=placements_.at(objects_->GetSelection());
+                    const auto p=placements_.at(selectedObject());
                     if(p.list=="TriggerList")canvas_->previewAreaTriggerGeometry(p.index,event.points);
                     writeTriggerGeometry(p,event.points,-1);
                     fields_->refreshActiveDocument();rebuildObjects();recordEdit("Redraw polygon footprint");requestPreview();
@@ -1767,7 +2252,7 @@ void ModuleEditor::polygonChanged(const neomdl::ui::AreaPolygonEvent& event) {
             } else if(event.phase==neomdl::ui::AreaGizmoPhase::Preview)
                 setModuleStatusText(wxString::Format("Polygon: %zu corners. Enter finishes; Backspace removes the last corner.",event.points.size()));
         } else {
-            const auto p=placements_.at(objects_->GetSelection());if(p.list=="TriggerList")canvas_->previewAreaTriggerGeometry(p.index,event.points);
+            const auto p=placements_.at(selectedObject());if(p.list=="TriggerList")canvas_->previewAreaTriggerGeometry(p.index,event.points);
             if(event.phase==neomdl::ui::AreaGizmoPhase::Commit) {
                 writeTriggerGeometry(p,event.points,event.vertex);fields_->refreshActiveDocument();rebuildObjects();
                 recordEdit("Move polygon vertex");requestPreview();
@@ -1786,8 +2271,22 @@ void ModuleEditor::gizmoChanged(const neomdl::ui::AreaGizmoEvent& event) {
             if(event.phase==neomdl::ui::AreaGizmoPhase::Commit||event.phase==neomdl::ui::AreaGizmoPhase::Cancel)gizmoTarget_=GizmoTarget::Object;
             return;
         }
-        if(event.phase==neomdl::ui::AreaGizmoPhase::Begin) {rememberSelection();updateActions();return;}
-        const auto& p=placements_.at(objects_->GetSelection());
+        if(event.phase==neomdl::ui::AreaGizmoPhase::Begin) {rememberSelection();groupDrag_=selectedObjects();groupPivot_=selectionCenter();updateActions();return;}
+        if(groupDrag_.size()>1) {
+            if(event.phase==neomdl::ui::AreaGizmoPhase::Commit)transformSelection(event.position,event.heading);
+            else {
+                const auto angle=event.phase==neomdl::ui::AreaGizmoPhase::Cancel?0:event.heading;
+                const auto position=event.phase==neomdl::ui::AreaGizmoPhase::Cancel?groupPivot_:event.position;
+                const auto rotation=neomdl::planarTransform(angle,false,false);std::vector<neomdl::ui::AreaTriggerTransform> triggers;
+                for(const auto& p:groupDrag_) {
+                    auto point=rotation.point(p.position,groupPivot_);point.x+=position.x-groupPivot_.x;point.y+=position.y-groupPivot_.y;point.z+=position.z-groupPivot_.z;
+                    previewTransform(p,point,p.heading+angle,false);if(p.list=="TriggerList")triggers.push_back({p.index,point,angle});
+                }
+                if(!triggers.empty())canvas_->previewAreaTriggers(triggers);
+            }
+            if(event.phase!=neomdl::ui::AreaGizmoPhase::Preview) {groupDrag_.clear();refreshObjectSelection(selectedObject(),false);}return;
+        }
+        const auto& p=placements_.at(selectedObject());
         const float values[]={event.position.x,event.position.y,event.position.z,event.heading};
         for(std::size_t i=0;i<4;++i)transform_[i]->ChangeValue(wxui::toWx(decimal(values[i])));
         if(event.phase==neomdl::ui::AreaGizmoPhase::Commit)applyTransform();
@@ -1796,11 +2295,11 @@ void ModuleEditor::gizmoChanged(const neomdl::ui::AreaGizmoEvent& event) {
     } catch(const std::exception& e) {canvas_->cancelAreaGizmo();wxui::showError(this,e);}
 }
 
-void ModuleEditor::previewTransform(const Placement& p,Vec3 position,float heading) {
+void ModuleEditor::previewTransform(const Placement& p,Vec3 position,float heading,bool trigger) {
     canvas_->moveAreaMarker(p.path,position);
-    if(p.list=="TriggerList")canvas_->previewAreaTrigger(p.index,position,heading-p.heading);
+    if(trigger&&p.list=="TriggerList")canvas_->previewAreaTrigger(p.index,position,heading-p.heading);
     if(p.list=="CameraList")canvas_->previewAreaCamera(p.index,position);
-    if(p.list=="Encounter List") {
+    if(p.list=="Encounter List"&&selectedPaths_.size()==1) {
         auto points=encounterFootprint_;
         for(auto& point:points) {
             point.x+=position.x-p.position.x;point.y+=position.y-p.position.y;point.z+=position.z-p.position.z;
@@ -1851,7 +2350,7 @@ void ModuleEditor::rebuildObjects() {
                 }
                 p.label=p.list+" ["+std::to_string(i)+"]";
                 for(const auto* name:{"Tag","TemplateResRef","ResRef","CameraID"})if(const auto* value=record.GetFieldByLabel(name)) {
-                    if(!value->GetString().empty()) {p.label+=" — "+value->GetString();break;}
+                    if(!value->GetString().empty()) {p.label+=" : "+value->GetString();break;}
                 }
                 placements_.push_back(std::move(p));
             }
@@ -1871,13 +2370,28 @@ void ModuleEditor::rebuildObjects() {
     }
     for(const auto& placement:placements_)objects_->Append(wxui::toWx(placement.label));
     refreshCameraControls();
-    selectObject(findPlacement(selectedPath_),false);
+    for(auto it=selectedPaths_.begin();it!=selectedPaths_.end();)if(findPlacement(*it)==wxNOT_FOUND)it=selectedPaths_.erase(it);else ++it;
+    if(!selectedPath_.empty()&&findPlacement(selectedPath_)!=wxNOT_FOUND)selectedPaths_.insert(selectedPath_);
+    refreshObjectSelection(findPlacement(selectedPath_),false);
 }
 
-void ModuleEditor::selectObject(int index,bool selectField) {
-    objects_->SetSelection(index);
+void ModuleEditor::selectObject(int index,bool selectField,bool additive) {
+    if(!additive)selectedPaths_.clear();
+    else if(index==wxNOT_FOUND) {refreshObjectSelection(selectedObject(),selectField);return;}
+    if(index!=wxNOT_FOUND&&!objectSelectable(placements_.at(index)))index=wxNOT_FOUND;
+    if(index!=wxNOT_FOUND) {
+        const auto& path=placements_.at(index).path;
+        if(additive&&selectedPaths_.count(path)) {selectedPaths_.erase(path);index=selectedPaths_.empty()?wxNOT_FOUND:findPlacement(*selectedPaths_.rbegin());}
+        else selectedPaths_.insert(path);
+    }
+    refreshObjectSelection(index,selectField);
+}
+void ModuleEditor::refreshObjectSelection(int index,bool selectField) {
+    objects_->DeselectAll();for(const auto& path:selectedPaths_)objects_->SetSelection(findPlacement(path),true);
     selectedPath_=index==wxNOT_FOUND?std::string{}:placements_.at(index).path;
-    canvas_->setSelectedAreaOwners(pathOwners_[selectedPath_]);
+    std::set<neomdl::LightOwnerId> selectedOwners;
+    for(const auto& path:selectedPaths_) {const auto& owners=pathOwners_[path];selectedOwners.insert(owners.begin(),owners.end());}
+    canvas_->setSelectedAreaOwners(std::move(selectedOwners));
     if(index!=wxNOT_FOUND) {
         const auto& p=placements_[index];
         if(p.list=="CameraList") {
@@ -1904,6 +2418,7 @@ void ModuleEditor::selectObject(int index,bool selectField) {
         objectSource_->SetLabel(wxui::toWx(source));objectSource_->Wrap(FromDIP(195));objectSource_->GetParent()->Layout();
         const float values[]={p.position.x,p.position.y,p.position.z,p.heading};
         for(std::size_t i=0;i<4;++i)transform_[i]->ChangeValue(wxui::toWx(decimal(values[i])));
+        transform_[3]->SetToolTip("Facing in degrees. The editor stores the required bearing or direction vector for this object type.");
         if(selectField) {
             selecting_=true;
             fields_->activateResource(p.identity);
@@ -1915,12 +2430,22 @@ void ModuleEditor::selectObject(int index,bool selectField) {
         objectSource_->SetLabel("Select an object to see where its properties load from.");
         objectSource_->Wrap(FromDIP(195));
     }
+    if(selectedPaths_.size()>1) {
+        const auto center=selectionCenter();const float values[]={center.x,center.y,center.z,0};
+        for(unsigned i=0;i<4;++i)transform_[i]->ChangeValue(wxui::toWx(decimal(values[i])));
+        transform_[3]->SetToolTip("Rotate the group by this many degrees around its center. Positions, facing, footprints and encounter spawns rotate together.");
+        objectSource_->SetLabel(wxString::Format("%zu objects selected. XYZ is the group center; heading is a rotation offset.",selectedPaths_.size()));objectSource_->Wrap(FromDIP(240));
+    }
     updateActions();
     if(transitionChanged_)transitionChanged_();
 }
 
 void ModuleEditor::applyTransform() {
-    const auto p=placements_.at(objects_->GetSelection());
+    if(selectedPaths_.size()>1) {
+        const Vec3 position{neogff::ParseFloatDecimal(wxui::toStd(transform_[0]->GetValue())),neogff::ParseFloatDecimal(wxui::toStd(transform_[1]->GetValue())),neogff::ParseFloatDecimal(wxui::toStd(transform_[2]->GetValue()))};
+        transformSelection(position,neogff::ParseFloatDecimal(wxui::toStd(transform_[3]->GetValue())));return;
+    }
+    const auto p=placements_.at(selectedObject());
     auto& resource=resources_.at(identityKeys_.at(p.identity));
     float values[4];
     for(std::size_t i=0;i<3;++i)values[i]=neogff::ParseFloatDecimal(wxui::toStd(transform_[i]->GetValue()));
@@ -1991,31 +2516,34 @@ void ModuleEditor::applyTransform() {
 }
 
 void ModuleEditor::duplicateObject() {
-    rememberSelection();
-    const auto p=placements_.at(objects_->GetSelection());
-    auto& resource=resources_.at(identityKeys_.at(p.identity));
-    auto& list=static_cast<neogff::GffList&>(*resource.model->gff().root()->GetFieldByLabel(p.list));
-    auto copy=list.GetStruct(p.index)->Clone();
-    if(p.list=="CameraList") {
-        std::set<std::int32_t> ids;
-        for(const auto& camera:cameraControls_->records())ids.insert(camera.cameraId);
-        std::int32_t id=0;while(ids.count(id))++id;
-        setField(static_cast<neogff::GffStruct&>(*copy),std::make_unique<neogff::GffIntField>("CameraID",id));
-    } else clearStoredObjectIds(static_cast<neogff::GffStruct&>(*copy));
-    selectedPath_=p.list+"\\"+std::to_string(list.count());
-    list.AddStruct(static_cast<neogff::GffStruct*>(copy.release()));resource.model->gff().dirty(true);
-    stage(resource);fields_->refreshActiveDocument();rebuildObjects();recordEdit("Duplicate object");requestPreview();
-    selectObject(findPlacement(selectedPath_),true);
+    const auto selected=selectedObjects();const auto cameras=std::count_if(selected.begin(),selected.end(),[](const auto& p){return p.list=="CameraList";});
+    if(cameras+cameraControls_->records().size()>(game_==neomdl::model::GameVersion::Kotor1?50u:70u))throw std::runtime_error("Duplicating this group would exceed the game's camera limit.");
+    rememberSelection();selectedPaths_.clear();std::set<Key> changed;
+    for(const auto& p:selected) {
+        auto& resource=resources_.at(identityKeys_.at(p.identity));auto& list=static_cast<neogff::GffList&>(*resource.model->gff().root()->GetFieldByLabel(p.list));
+        auto copy=list.GetStruct(p.index)->Clone();auto& record=static_cast<neogff::GffStruct&>(*copy);
+        if(p.list=="CameraList") {
+            std::set<int> ids;for(const auto& camera:list.allStructs())if(const auto* id=camera->GetFieldByLabel("CameraID"))ids.insert(std::stoi(id->GetString()));
+            int id=0;while(ids.count(id))++id;setField(record,std::make_unique<neogff::GffIntField>("CameraID",id));
+        }else clearStoredObjectIds(record);
+        selectedPaths_.insert(p.list+"\\"+std::to_string(list.count()));list.AddStruct(static_cast<neogff::GffStruct*>(copy.release()));
+        resource.model->gff().dirty(true);changed.insert(identityKeys_.at(p.identity));
+    }
+    selectedPath_=selectedPaths_.empty()?std::string{}:*selectedPaths_.begin();for(const auto& key:changed)stage(resources_.at(key));
+    fields_->refreshActiveDocument();rebuildObjects();recordEdit("Duplicate selected objects");requestPreview();gizmoTool_->SetSelection(1);
+    refreshObjectSelection(selectedObject(),true);
 }
-
 void ModuleEditor::deleteObject() {
-    const auto p=placements_.at(objects_->GetSelection());
-    if(wxMessageBox("Delete "+wxui::toWx(p.label)+"?","Delete GIT object",wxYES_NO|wxICON_QUESTION,this)!=wxYES)return;
+    auto selected=selectedObjects();
+    if(wxMessageBox(wxString::Format("Delete %zu selected objects?",selected.size()),"Delete GIT objects",wxYES_NO|wxICON_QUESTION,this)!=wxYES)return;
     if(blueprintEditor_&&!blueprintPath_.empty()) {if(!blueprintEditor_->applyPending())return;blueprintEditor_->clear();}
-    rememberSelection();
-    auto& resource=resources_.at(identityKeys_.at(p.identity));
-    resource.model->deleteField(p.path);selectedPath_.clear();
-    stage(resource);fields_->refreshActiveDocument();rebuildObjects();recordEdit("Delete object");requestPreview();
+    rememberSelection();std::sort(selected.begin(),selected.end(),[](const auto& a,const auto& b){return std::tie(a.identity,a.list,a.index)>std::tie(b.identity,b.list,b.index);});
+    std::set<Key> changed;
+    for(const auto& p:selected) {
+        auto& resource=resources_.at(identityKeys_.at(p.identity));resource.model->deleteField(p.path);changed.insert(identityKeys_.at(p.identity));
+    }
+    selectedPath_.clear();selectedPaths_.clear();for(const auto& key:changed)stage(resources_.at(key));
+    fields_->refreshActiveDocument();rebuildObjects();recordEdit("Delete selected objects");requestPreview();
 }
 
 std::optional<ResourceDocument> ModuleEditor::sceneTemplate(const std::string& name,std::uint16_t type) const {
@@ -2081,10 +2609,27 @@ std::string ModuleEditor::importTemplate(ResourceDocument source,const neomdl::R
 void ModuleEditor::showPlacementMenu(wxPoint point) {
     auto position=canPlaceObject()?canvas_->areaPlacementPoint(point):std::nullopt;
     if(position)position=canvas_->snappedAreaPoint(*position);
-    wxMenu menu;menu.Append(wxID_ADD,"Add object here...")->Enable(position.has_value());
-    if(!position)setModuleStatusText(canPlaceObject()?"No placement surface under the cursor.":
-        "Adding objects requires game resources and a loaded 3D preview, with camera preview turned off.");
-    if(canvas_->GetPopupMenuSelectionFromUser(menu,point)==wxID_ADD)addObjectAt(*position);
+    wxMenu menu;const bool selected=selectedObject()!=wxNOT_FOUND,single=selectedPaths_.size()==1;
+    if(selected) {
+        const auto& p=placements_.at(selectedObject());
+        if(single) {
+            menu.Append(ID_EditPlacement,"Edit this placement...");
+            if(FindWindow(ID_EditBlueprint)->IsEnabled())menu.Append(ID_EditBlueprint,"Edit its blueprint...");
+            if(p.list=="Creature List"||p.list=="Placeable List"||p.list=="StoreList")menu.Append(ID_Inventory,templateBacked(p)?"Inventory (shared blueprint)...":"Inventory...");
+            if(p.list=="Creature List"||p.list=="Placeable List"||p.list=="Door List")menu.Append(ID_Conversation,"Open conversation...");
+            if(FindWindow(ID_LinkTransition)->IsEnabled())menu.Append(ID_LinkTransition,"Link transition...");
+            if(p.list=="Encounter List")menu.Append(ID_EncounterSpawns,"Spawn points...");
+            if(FindWindow(ID_RedrawTrigger)->IsEnabled())menu.Append(ID_RedrawTrigger,"Redraw footprint");
+            if(FindWindow(ID_AddPalette)->IsEnabled())menu.Append(ID_AddPalette,"Add to palette...");
+        }else menu.Append(ID_CommonProperties,"Edit common properties...");
+        menu.Append(ID_FrameObject,"Frame selection");
+        for(const auto id:{ID_DuplicateObject,ID_DeleteObject})menu.Append(id,id==ID_DuplicateObject?"Duplicate selection":"Delete selection")->Enable(FindWindow(id)->IsEnabled());
+        menu.AppendSeparator();
+    }
+    menu.Append(wxID_ADD,"Add object here...")->Enable(position.has_value());
+    const auto id=canvas_->GetPopupMenuSelectionFromUser(menu,point);
+    if(id==wxID_ADD)addObjectAt(*position);else if(id!=wxID_NONE) {wxCommandEvent event(wxEVT_MENU,id);command(event);}
+
 }
 
 void ModuleEditor::newBlueprint() {
@@ -2282,16 +2827,19 @@ void ModuleEditor::translatePlacement(const Placement& p,Vec3 offset,bool moveSp
             for(std::size_t axis=0;axis<3;++axis)if(delta[axis]!=0)setField(*spawn,std::make_unique<neogff::GffFloatField>(labels[axis],scalar(fields,labels[axis])+delta[axis]));
         }
     if(p.list=="TriggerList"&&!record.GetFieldByLabel("Geometry")) {
-        const auto& triggers=canvas_->areaScene().triggers();
-        const auto& trigger=*std::find_if(triggers.begin(),triggers.end(),[&](const auto& value){return value.sourceIndex==p.index;});
-        auto geometry=std::make_unique<neogff::GffList>("Geometry");
-        for(const auto& point:trigger.worldFootprint) {
-            auto vertex=std::make_unique<neogff::GffStruct>();vertex->typeid_=3;
-            vertex->AddField(std::make_unique<neogff::GffFloatField>("PointX",point.x-p.position.x));
-            vertex->AddField(std::make_unique<neogff::GffFloatField>("PointY",point.y-p.position.y));
-            vertex->AddField(std::make_unique<neogff::GffFloatField>("PointZ",point.z-p.position.z));geometry->AddStruct(std::move(vertex));
+        const auto* use=root.GetFieldByLabel("UseTemplates"),*ref=record.GetFieldByLabel("TemplateResRef");
+        if(!use||use->GetString()=="0"||!ref)throw std::runtime_error(p.path+" has no Geometry footprint.");
+        auto source=moduleResources()(ref->GetString(),2032);if(!source)throw std::runtime_error("Missing trigger template: "+ref->GetString());
+        neogff::GffFile blueprint;blueprint.LoadBytes(source->bytes);const auto* inherited=static_cast<const neogff::GffList*>(blueprint.root()->GetFieldByLabel("Geometry"));
+        if(!inherited)throw std::runtime_error(ref->GetString()+".utt has no Geometry footprint.");
+        auto copy=inherited->Clone();auto& geometry=static_cast<neogff::GffList&>(*copy);const auto origin=fieldsOf(*blueprint.root());
+        for(auto& point:geometry.allStructs()) {
+            const auto fields=fieldsOf(*point);
+            setField(*point,std::make_unique<neogff::GffFloatField>("PointX",scalar(fields,"PointX")+scalar(origin,"XPosition")-p.position.x));
+            setField(*point,std::make_unique<neogff::GffFloatField>("PointY",scalar(fields,"PointY")+scalar(origin,"YPosition")-p.position.y));
+            setField(*point,std::make_unique<neogff::GffFloatField>("PointZ",scalar(fields,"PointZ")+scalar(origin,"ZPosition")-p.position.z));
         }
-        setField(record,std::move(geometry));
+        setField(record,std::move(copy));
     }
     if(p.coordinates==Placement::Coordinates::Vector) {
         setField(record,std::make_unique<neogff::GffPositionField>("Position",p.position.x+offset.x,p.position.y+offset.y,p.position.z+offset.z));
@@ -2767,7 +3315,7 @@ void ModuleEditor::setTransitionTarget(const Placement& exit,const std::string& 
 }
 
 void ModuleEditor::linkTransition() {
-    const auto exit=placements_.at(objects_->GetSelection());
+    const auto exit=placements_.at(selectedObject());
     const auto& root=*resources_.at(identityKeys_.at(exit.identity)).model->gff().root();
     const auto& record=*static_cast<const neogff::GffList&>(*root.GetFieldByLabel(exit.list)).GetStruct(exit.index);
     const auto* linked=record.GetFieldByLabel("LinkedTo");const auto* text=static_cast<const neogff::GffLocalizedStringField*>(record.GetFieldByLabel("TransitionDestin"));
@@ -2821,7 +3369,7 @@ void ModuleEditor::linkTransition() {
     for(const auto& p:placements_)if(p.list=="WaypointList") {sourceArrivals.push_back(p);returnArrival->Append(wxui::toWx(waypointTag(*this,p)));}
     std::string arrivalTag=linked?linked->GetString():std::string{},returnPath;
     const auto refresh=[&] {
-        const auto selected=destination->objects_->GetSelection();
+        const auto selected=destination->selectedObject();
         if(selected!=wxNOT_FOUND) {
             const auto& p=destination->placements_.at(selected);
             if(p.list=="WaypointList")arrivalTag=waypointTag(*destination,p);
@@ -3003,7 +3551,15 @@ void ModuleEditor::mapOwners() {
             for(std::size_t i=0;i<object->document()->references().size();++i)owners.insert(object->ownerId(i));
         for(const auto owner:owners)ownerPaths_[std::to_string(owner)]=path;
     }
-    canvas_->setSelectedAreaOwners(pathOwners_[selectedPath_]);
+    for(const auto& trigger:canvas_->areaScene().triggers())if(trigger.runtimeInstance) {
+        const auto path="TriggerList\\"+std::to_string(trigger.sourceIndex);auto& owners=pathOwners_[path];owners.insert(*trigger.runtimeInstance);
+        const auto* object=canvas_->areaScene().object(*trigger.runtimeInstance);
+        for(std::size_t i=0;i<object->document()->references().size();++i)owners.insert(object->ownerId(i));
+        for(const auto owner:owners)ownerPaths_[std::to_string(owner)]=path;
+    }
+    std::set<neomdl::LightOwnerId> selectedOwners;
+    for(const auto& path:selectedPaths_) {const auto& owners=pathOwners_[path];selectedOwners.insert(owners.begin(),owners.end());}
+    canvas_->setSelectedAreaOwners(std::move(selectedOwners));
 }
 
 void ModuleEditor::tick() {
@@ -3020,7 +3576,7 @@ void ModuleEditor::tick() {
                     setPaletteResources(*palette_);paletteSession_=session_;
                 }
                 previewError_.clear();
-                loadWalkmeshes();loadRoomData();mapOwners();setModuleStatusText("Live preview. Right-click to add an object; drag to orbit; right-drag to pan; scroll to zoom.");
+                loadWalkmeshes();loadRoomData();mapOwners();applyDisplayFilters();if(frameAfterPreview_) {frameSelection();frameAfterPreview_=false;}setModuleStatusText("Live preview. Right-click to add an object; drag to orbit; right-drag to pan; scroll to zoom.");
             }
         } catch(const neoshared::bif::JobCancelled&) {
             setModuleStatusText("Area load cancelled.");
@@ -3165,8 +3721,14 @@ bool ModuleEditor::packageModule(const std::string& outputName) {
     }
     wxDialog review(this,wxID_ANY,"Module package contents",wxDefaultPosition,FromDIP(wxSize(760,520)),wxDEFAULT_DIALOG_STYLE|wxRESIZE_BORDER);
     auto* box=new wxBoxSizer(wxVERTICAL);box->Add(new wxTextCtrl(&review,wxID_ANY,wxui::toWx(package.report),wxDefaultPosition,wxDefaultSize,wxTE_MULTILINE|wxTE_READONLY),1,wxEXPAND|wxALL,8);
+    std::optional<ModuleIssue> selectedIssue;
+    auto* diagnostics=new wxButton(&review,wxID_ANY,wxString::Format("Review unresolved references (%zu)...",package.issues.size()));box->Add(diagnostics,0,wxALL,8);diagnostics->Enable(!package.issues.empty());
+    diagnostics->Bind(wxEVT_BUTTON,[&](wxCommandEvent&){
+        std::vector<EditorResult> rows;for(const auto& issue:package.issues)rows.push_back({issue.category,issue.resource.first+"."+neomdl::resourceExtension(issue.resource.second),issue.path,issue.message});
+        if(auto chosen=showEditorResults(&review,"Package verification",rows,{"Category","Resource","Field / placement","Problem"},"Go to source")) {selectedIssue=package.issues[*chosen];review.EndModal(wxID_CANCEL);}
+    });
     box->Add(review.CreateButtonSizer(wxOK|wxCANCEL),0,wxALIGN_RIGHT|wxALL,8);review.SetSizer(box);wxui::applyTheme(&review,dark_);
-    static_cast<wxButton*>(review.FindWindow(wxID_OK))->SetLabel("Save MOD...");if(review.ShowModal()!=wxID_OK)return false;
+    static_cast<wxButton*>(review.FindWindow(wxID_OK))->SetLabel("Save MOD...");if(review.ShowModal()!=wxID_OK) {if(selectedIssue)navigate(selectedIssue->resource,selectedIssue->path,false);return false;}
     wxFileDialog dialog(this,"Save combined module",{},wxui::toWx(outputName+".mod"),"Module archive (*.mod)|*.mod",wxFD_SAVE|wxFD_OVERWRITE_PROMPT);
     if(dialog.ShowModal()!=wxID_OK)return false;
     const auto path=neosettings::pathFromWx(dialog.GetPath());auto protectedInputs=inputs_;

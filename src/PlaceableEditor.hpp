@@ -17,6 +17,7 @@ class wxStaticText;
 class wxTextCtrl;
 class wxButton;
 class wxChoice;
+class wxChoicebook;
 namespace neomdl::ui {class ModelCanvas;}
 
 namespace neotoolkit {
@@ -34,6 +35,7 @@ public:
     void refresh(const neogff::GffStruct& root,const neomdl::ResourceResolver& resolver) {tables_.resolver=resolver;refresh(root);}
     void refreshItems(const neomdl::ResourceResolver& resolver);
     bool applyPending();
+    void showInventory();
     void clear();
     std::vector<std::filesystem::path> openPaths() const;
 private:
@@ -74,6 +76,7 @@ private:
     std::future<CreaturePreview> loading_;
     std::shared_ptr<std::atomic<bool>> previewCancel_;
     bool creatureRequested_{},loadChoiceTables_{};
+    wxChoicebook* tabs_{};
     CreatureLists* lists_{};
     ItemListView* inventory_{};
     wxTextCtrl* itemDescription_{};

@@ -8,5 +8,5 @@ struct NewBlueprint {
     bool editProperties{};
 };
 std::optional<NewBlueprint> runBlueprintWizard(wxWindow* parent,std::uint16_t type,
-    const std::function<void(ObjectPalette&)>& configure,const neomdl::ResourceResolver& destination);
+    const std::function<void(ObjectPalette&)>& configure,const neomdl::ResourceResolver& destination,std::optional<NewBlueprint> seed={});
 }

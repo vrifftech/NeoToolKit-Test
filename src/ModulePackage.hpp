@@ -19,9 +19,14 @@ struct ModulePackageInput {
     neoshared::ResourceDocument source;
     neomdl::ResourceResolver dependencies;
 };
+struct ModuleIssue {
+    std::pair<std::string,std::uint16_t> resource;
+    std::string path,category,message;
+};
 struct ModulePackage {
     std::map<std::pair<std::string,std::uint16_t>,neoshared::ResourceDocument> resources;
     std::string report;
+    std::vector<ModuleIssue> issues;
 };
 
 std::optional<ModulePackageSources> chooseModulePackageSources(wxWindow* parent,

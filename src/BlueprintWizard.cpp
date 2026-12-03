@@ -53,7 +53,7 @@ const char* nameField(std::uint16_t type) {
 }
 
 std::optional<NewBlueprint> runBlueprintWizard(wxWindow* parent,std::uint16_t type,
-    const std::function<void(ObjectPalette&)>& configure,const neomdl::ResourceResolver& destination) {
+    const std::function<void(ObjectPalette&)>& configure,const neomdl::ResourceResolver& destination,std::optional<NewBlueprint> seed) {
     const auto& kind=*std::find_if(kObjectKinds.begin(),kObjectKinds.end(),[type](const auto& k){return k.type==type;});
     wxWizard wizard(parent,wxID_ANY,wxString("New blueprint: ")+kind.label);
     auto* base=new wxWizardPageSimple(&wizard);auto* setup=new wxWizardPageSimple(&wizard);
@@ -61,7 +61,9 @@ std::optional<NewBlueprint> runBlueprintWizard(wxWindow* parent,std::uint16_t ty
     auto* baseBox=new wxBoxSizer(wxVERTICAL);
     baseBox->Add(new wxStaticText(base,wxID_ANY,"Choose a starting template. Its appearance, scripts and other properties will be copied."),0,wxALL,8);
     auto* picker=new ObjectPalette(base);configure(*picker);picker->restrictType(type);picker->setPickerMode("Select a starting template, then choose Next.");
-    baseBox->Add(picker,1,wxEXPAND|wxALL,5);base->SetSizer(baseBox);
+    baseBox->Add(picker,1,wxEXPAND|wxALL,5);
+    if(seed) {picker->Hide();baseBox->Add(new wxStaticText(base,wxID_ANY,wxui::toWx("Copying "+seed->source.fileName+". Choose Next to name the new blueprint.")),0,wxALL,8);}
+    base->SetSizer(baseBox);
     auto* box=new wxBoxSizer(wxVERTICAL);auto* grid=new wxFlexGridSizer(2,8,8);grid->AddGrowableCol(1);
     const auto text=[&](const char* label){grid->Add(new wxStaticText(setup,wxID_ANY,label),0,wxALIGN_CENTER_VERTICAL);auto* c=new wxTextCtrl(setup,wxID_ANY);grid->Add(c,1,wxEXPAND);return c;};
     auto* resref=text("Resource name");resref->SetMaxLength(16);resref->SetToolTip("Unique name, up to 16 letters, digits or underscores. Do not include a path or extension.");
@@ -102,8 +104,8 @@ std::optional<NewBlueprint> runBlueprintWizard(wxWindow* parent,std::uint16_t ty
         if(!event.GetDirection())return;
         try {
             if(event.GetPage()==base) {
-                if(!picker->selectedType())throw std::invalid_argument("Select a starting template.");
-                auto chosen=picker->selectedBlueprint();
+                if(!seed&&!picker->selectedType())throw std::invalid_argument("Select a starting template.");
+                auto chosen=seed?seed->source:picker->selectedBlueprint();
                 if(!source||source->identity!=chosen.identity) {
                     source.reset();model.gff().LoadBytes(chosen.bytes);initial.clear();
                     for(std::size_t i=0;i<specs.size();++i) {
@@ -127,19 +129,23 @@ std::optional<NewBlueprint> runBlueprintWizard(wxWindow* parent,std::uint16_t ty
                         }
                         initial.push_back(f.kind==K::LocalizedText?read(i):std::string{});
                     }
-                    source=std::move(chosen);resolver=picker->selectedResources();
+                    source=std::move(chosen);resolver=seed?seed->resources:picker->selectedResources();
+                    if(seed) {
+                        const auto stem=source->fileName.substr(0,source->fileName.find_last_of('.'));resref->ChangeValue(wxui::toWx(stem.substr(0,11)+"_copy"));
+                        if(name)if(const auto* field=dynamic_cast<const neogff::GffLocalizedStringField*>(model.gff().root()->GetFieldByLabel(nameField(type))))name->ChangeValue(wxui::toWx(neogff::decodeGffText(field->GetStringById(0),0)));
+                    }
                 }
             } else {
                 const auto id=neomdl::resourceKey(wxui::toStd(resref->GetValue()));
                 if(id.empty()||id.size()>16||id.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_")!=std::string::npos)
                     throw std::invalid_argument("Resource name must contain 1 to 16 letters, digits or underscores.");
                 if(destination(id,type))throw std::invalid_argument("A resource named "+id+"."+neomdl::resourceExtension(type)+" already exists. Choose a different name.");
-                if(name&&name->GetValue().IsEmpty())throw std::invalid_argument("Enter a name for the new blueprint.");
+                if(!seed&&name&&name->GetValue().IsEmpty())throw std::invalid_argument("Enter a name for the new blueprint.");
                 // Rebuild from the source on each Finish attempt so validation cannot leave partial edits.
                 model.gff().LoadBytes(source->bytes);clearStoredObjectIds(*model.gff().root());
                 editBlueprintField(model,"TemplateResRef","ResRef",id);
                 editBlueprintField(model,"Tag","CExoString",tag->GetValue().IsEmpty()?id:wxui::toStd(tag->GetValue()));
-                if(name)editBlueprintField(model,std::string(nameField(type))+"(lang0)","CExoLocString",wxui::toStd(name->GetValue()));
+                if(name&&!name->GetValue().IsEmpty())editBlueprintField(model,std::string(nameField(type))+"(lang0)","CExoLocString",wxui::toStd(name->GetValue()));
                 for(std::size_t i=0;i<specs.size();++i)if(const auto value=read(i);specs[i].kind!=K::LocalizedText||value!=initial[i])
                     editBlueprintField(model,specs[i].name+(specs[i].kind==K::LocalizedText?"(lang0)":""),specs[i].type,value);
                 if(type==2040) {
