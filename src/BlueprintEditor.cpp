@@ -1,4 +1,5 @@
 #include <gff/GffText.hpp>
+#include "NeoLocalizedText.hpp"
 #include "BlueprintEditor.hpp"
 #include "ItemListView.hpp"
 #include "ItemProperties.hpp"
@@ -110,9 +111,19 @@ void BlueprintPanel::buildProperties(std::uint16_t type) {
                 if(kind!=Kind::StoreMode)control->SetMinSize(FromDIP(wxSize(number?100:180,-1)));
                 if(kind==Kind::LocalizedText) {
                     auto* row=new wxBoxSizer(wxHORIZONTAL);row->Add(control,1,wxEXPAND);
-                    auto* tlk=new wxButton(properties_,wxID_ANY,"Use TLK");row->Add(tlk,0,wxLEFT,4);
-                    tlk->SetToolTip("Remove only the embedded English override. The TLK reference and other translations are preserved.");
-                    tlk->Bind(wxEVT_BUTTON,[this,field](wxCommandEvent&){try {if(applyPending()) {actions_.mutate([&](auto& model){useBlueprintTlk(model,field);},"Use TLK for "+field);refresh(*root_,resolver_); }}catch(const std::exception& e){wxui::showError(this,e);}});
+                    auto* localized=new wxButton(properties_,wxID_ANY,"Edit text...");row->Add(localized,0,wxLEFT,4);
+                    localized->SetToolTip("Edit all translations, the TLK reference and text tokens.");
+                    localized->Bind(wxEVT_UPDATE_UI,[control](wxUpdateUIEvent& e){e.Enable(control->IsEnabled());});
+                    localized->Bind(wxEVT_BUTTON,[this,field](wxCommandEvent&){try {
+                        if(!applyPending())return;
+                        const auto* source=root_->GetFieldByLabel(field);
+                        if(!source&&type_==2025&&field=="DescIdentified")source=root_->GetFieldByLabel("Description");
+                        const auto current=source?dynamic_cast<const neogff::GffLocalizedStringField&>(*source):neogff::GffLocalizedStringField(field,0xffffffffu);
+                        neoloc::Context context{game_==neomdl::model::GameVersion::Kotor1?neoloc::Game::Kotor1:neoloc::Game::Kotor2,nullptr,session_?session_->installation()->tlkPath:std::filesystem::path{},resolver_};
+                        if(auto value=neoloc::edit(this,wxui::toWx(field),current,std::move(context))) {
+                            actions_.mutate([&](auto& model){neoloc::assign(model,field,*value);},"Edit localized "+field);refresh(*root_,resolver_);
+                        }
+                    }catch(const std::exception& e){wxui::showError(this,e);}});
                     grid->Add(row,0,wxEXPAND);
                 } else if(actions_.openReference&&fieldType=="ResRef") {
                     auto* row=new wxBoxSizer(wxHORIZONTAL);row->Add(control,1,wxEXPAND);auto* open=new wxButton(properties_,wxID_ANY,"Open...");row->Add(open,0,wxLEFT,4);grid->Add(row,0,wxEXPAND);
@@ -123,7 +134,7 @@ void BlueprintPanel::buildProperties(std::uint16_t type) {
         rows_.push_back({std::move(field),std::move(label),kind,control,std::move(fieldType),std::move(defaultValue),caption});
         if(rows_.back().field=="MarkUp"||rows_.back().field=="MarkDown")control->SetToolTip("Percentage of item cost: 100 means the item cost before trading modifiers.");
         if(kind==Kind::LocalizedRef)control->SetToolTip("String number in dialog.tlk, used when the requested language has no embedded entry. -1 means no TLK reference.");
-        if(kind==Kind::LocalizedText)control->SetToolTip("Embedded English text takes precedence over the TLK reference, even when empty. Use TLK removes only the English override.");
+        if(kind==Kind::LocalizedText)control->SetToolTip("Embedded English text takes precedence over the TLK reference, even when empty. Edit text opens all translations and the Use TLK action.");
         if(rows_.back().field=="Plot"&&(type==2042))control->SetToolTip("Invulnerable takes precedence over Plot when both fields exist. Static objects are always treated as plot.");
     };
     const auto loc=[&](const std::string& field,const std::string& label){const auto* fieldType=(type==2051||type==2025)?"CExoLocString":"";add(field,label+((type==2051||type==2025)?" (English)":" — embedded English"),Kind::LocalizedText,fieldType);add(field,label+((type==2051||type==2025)?" StrRef":" — TLK reference (-1 = none)"),Kind::LocalizedRef,fieldType);};

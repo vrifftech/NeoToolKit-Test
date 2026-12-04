@@ -1,4 +1,5 @@
 #include "ModuleEditorPanel.hpp"
+#include "NeoLocalizedText.hpp"
 #include "ObjectPalette.hpp"
 #include "BlueprintWizard.hpp"
 #include "EditorResults.hpp"
@@ -245,6 +246,7 @@ public:
         };
         areaActions.viewOverrides=[this]{try {editGitSettings();}catch(const std::exception& e){wxui::showError(this,e);}};
         areaActions.resources=[this]{return moduleResources();};
+        areaActions.tlkPath=[this]{return session_?session_->installation()->tlkPath:std::filesystem::path{};};
         areaControls_=new AreaControls(objectTabs_,std::move(areaActions));
         objectTabs_->AddPage(areaControls_,"Area");
         moduleControls_=new ModuleControls(objectTabs_,[this](const std::string& path,const std::string& type,const std::string& value,const std::string& label){
@@ -254,7 +256,19 @@ public:
             resource.model->setValue(path,value);stage(resource);
             selecting_=true;fields_->activateResource(resource.source.identity);fields_->refreshActiveDocument();fields_->selectField(path);selecting_=false;
             rebuildObjects();refreshModuleControls();recordEdit("Edit module "+label);requestPreview();
-        },[this](ModuleControls::AreaAction action,std::size_t index,const std::string& name){editModuleAreaList(action,index,name);});
+        },[this](ModuleControls::AreaAction action,std::size_t index,const std::string& name){editModuleAreaList(action,index,name);},
+        [this](const std::string& field){
+            if(!applyPendingHistoryFields())return;
+            auto& resource=resources_.at({"module",kIfo});
+            const auto* source=resource.model->gff().root()->GetFieldByLabel(field);
+            const auto current=source?dynamic_cast<const neogff::GffLocalizedStringField&>(*source):neogff::GffLocalizedStringField(field,0xffffffffu);
+            neoloc::Context context{game_==neomdl::model::GameVersion::Kotor1?neoloc::Game::Kotor1:neoloc::Game::Kotor2,&resource.model->tlk(),session_?session_->installation()->tlkPath:std::filesystem::path{},moduleResources()};
+            if(auto value=neoloc::edit(this,wxui::toWx(field),current,std::move(context))) {
+                rememberSelection();neoloc::assign(*resource.model,field,*value);stage(resource);
+                selecting_=true;fields_->activateResource(resource.source.identity);fields_->refreshActiveDocument();selecting_=false;
+                refreshModuleControls();recordEdit("Edit module "+field,false);
+            }
+        });
         objectTabs_->AddPage(moduleControls_,"Module");
         CameraControls::Actions cameraActions;
         cameraActions.direction=[this](float yaw,float pitch){canvas_->setViewerOrientation(yaw,pitch);updateActions();};

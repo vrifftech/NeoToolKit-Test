@@ -25,6 +25,7 @@ public:
         std::function<void(const std::string&,bool,const std::function<void(neogff::GffModel&)>&)> edit;
         std::function<void()> preview,save,viewGff,viewOverrides;
         std::function<neomdl::ResourceResolver()> resources;
+        std::function<std::filesystem::path()> tlkPath;
     };
     AreaControls(wxWindow* parent,Actions actions);
     ~AreaControls() override;

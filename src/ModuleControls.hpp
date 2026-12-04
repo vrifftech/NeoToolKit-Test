@@ -19,7 +19,8 @@ public:
     enum class AreaAction {Add,Rename,Remove,Up,Down};
     using Edit=std::function<void(const std::string&,const std::string&,const std::string&,const std::string&)>;
     ModuleControls(wxWindow* parent,Edit edit,
-        std::function<void(AreaAction,std::size_t,const std::string&)> areaEdit);
+        std::function<void(AreaAction,std::size_t,const std::string&)> areaEdit,
+        std::function<void(const std::string&)> editText);
     void load(const neogff::GffStruct* root,const std::vector<std::string>& availableAreas);
 private:
     struct Row {std::string field,type,label;wxTextCtrl* text;};

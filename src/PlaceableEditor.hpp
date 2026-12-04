@@ -99,9 +99,6 @@ public:
 };
 ObjectEditorPanel* createObjectEditorPanel(wxWindow* parent,neomodules::Context context,std::uint16_t type,GameResources games);
 
-// Remove only the English embedded override, preserving other translations.
-void useBlueprintTlk(neogff::GffModel& model,const std::string& field);
-
 // Materialize an omitted optional property only when the user edits it.
 void editBlueprintField(neogff::GffModel& model,const std::string& path,const std::string& type,const std::string& value);
 

@@ -17,7 +17,8 @@
 namespace neotoolkit {
 
 ModuleControls::ModuleControls(wxWindow* parent,Edit edit,
-    std::function<void(AreaAction,std::size_t,const std::string&)> areaEdit)
+    std::function<void(AreaAction,std::size_t,const std::string&)> areaEdit,
+    std::function<void(const std::string&)> editText)
     :wxPanel(parent),edit_(std::move(edit)) {
     auto* box=new wxBoxSizer(wxVERTICAL);auto* category=new wxChoice(this,wxID_ANY);
     auto* pages=new wxSimplebook(this);wxScrolledWindow* page[4];wxBoxSizer* content[4];
@@ -42,6 +43,11 @@ ModuleControls::ModuleControls(wxWindow* parent,Edit edit,
         row.language=new wxChoice(page[0],wxID_ANY);content[0]->Add(row.language,0,wxEXPAND|wxLEFT|wxRIGHT,5);
         row.text=new wxTextCtrl(page[0],wxID_ANY,{},wxDefaultPosition,FromDIP(wxSize(-1,item.first==std::string("Mod_Name")?55:100)),wxTE_MULTILINE);
         content[0]->Add(row.text,0,wxEXPAND|wxALL,5);localized_.push_back(row);
+        auto* localized=new wxButton(page[0],wxID_ANY,"Edit text...");content[0]->Add(localized,0,wxLEFT|wxRIGHT|wxBOTTOM,5);
+        localized->Bind(wxEVT_UPDATE_UI,[this](wxUpdateUIEvent& e){e.Enable(root_!=nullptr);});
+        localized->Bind(wxEVT_BUTTON,[this,editText,field=row.field](wxCommandEvent&){
+            try {editText(field);}catch(const std::exception& e){wxui::showError(this,e);}
+        });
         const auto reference=[this,index] {
             auto& r=localized_[index];r.reference->DiscardEdits();
             try {edit_(r.field+"(strref)","CExoLocString",wxui::toStd(r.reference->GetValue()),r.label+" TLK reference");}

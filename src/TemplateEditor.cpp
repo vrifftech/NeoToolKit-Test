@@ -1,4 +1,5 @@
 #include "TemplateEditor.hpp"
+#include "NeoLocalizedText.hpp"
 #include "TemplateFields.hpp"
 #include "PlaceableEditor.hpp"
 #include "wx/ModelCanvas.hpp"
@@ -172,9 +173,17 @@ void TemplateEditor::Impl::build() {
         control->SetToolTip(wxui::toWx(f.tooltip));controls.push_back(control);dirty.push_back(false);
         if(f.kind==K::LocalizedText) {
             auto* row=new wxBoxSizer(wxHORIZONTAL);row->Add(control,1,wxEXPAND);
-            auto* tlk=new wxButton(page,wxID_ANY,"Use TLK");tlkButtons.emplace(i,tlk);row->Add(tlk,0,wxLEFT,4);
-            tlk->SetToolTip("Remove only the embedded English override. The TLK reference and other translations are preserved.");
-            tlk->Bind(wxEVT_BUTTON,[this,name=f.name](wxCommandEvent&){try {if(apply()) {mutate([&](auto& model){useBlueprintTlk(model,name);},"Use TLK for "+name);refresh();}}catch(const std::exception& e){wxui::showError(&owner,e);}});
+            auto* localized=new wxButton(page,wxID_ANY,"Edit text...");tlkButtons.emplace(i,localized);row->Add(localized,0,wxLEFT,4);
+            localized->SetToolTip("Edit all translations, the TLK reference and text tokens.");
+            localized->Bind(wxEVT_BUTTON,[this,name=f.name](wxCommandEvent&){try {
+                if(!apply())return;
+                const auto* source=root->GetFieldByLabel(name);
+                const auto current=source?dynamic_cast<const neogff::GffLocalizedStringField&>(*source):neogff::GffLocalizedStringField(name,0xffffffffu);
+                neoloc::Context context{game==neomdl::model::GameVersion::Kotor1?neoloc::Game::Kotor1:neoloc::Game::Kotor2,loaded.tlk.get(),owner.session_?owner.session_->installation()->tlkPath:std::filesystem::path{},resolver};
+                if(auto value=neoloc::edit(&owner,wxui::toWx(name),current,std::move(context))) {
+                    mutate([&](auto& model){neoloc::assign(model,name,*value);},"Edit localized "+name);refresh();
+                }
+            }catch(const std::exception& e){wxui::showError(&owner,e);}});
             grid->Add(row,0,wxALL|wxEXPAND,5);
         } else if(f.resourceType==2029||f.resourceType==2010||f.resourceType==2009) {
             auto* row=new wxBoxSizer(wxHORIZONTAL);row->Add(control,1,wxEXPAND);auto* open=new wxButton(page,wxID_ANY,"Open...");owner.addReferenceButton(open);open->Bind(wxEVT_UPDATE_UI,[control](wxUpdateUIEvent& event){event.Enable(control->IsEnabled());});row->Add(open,0,wxLEFT,4);grid->Add(row,0,wxALL|wxEXPAND,5);

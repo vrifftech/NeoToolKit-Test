@@ -1,4 +1,5 @@
 #include "AreaControls.hpp"
+#include "NeoLocalizedText.hpp"
 #include "NeoWxUi.hpp"
 #include <gff/Common.hpp>
 #include <gff/GffText.hpp>
@@ -98,6 +99,17 @@ AreaControls::AreaControls(wxWindow* parent,Actions actions)
     nameText_=textControl(page[General]);
     form[General]->Add(new wxStaticText(page[General],wxID_ANY,"Embedded name"),0,wxALIGN_CENTER_VERTICAL);form[General]->Add(nameText_,0,wxEXPAND);
     nameText_->SetToolTip("Localized area name shown by the game. English uses the ungendered entry.");
+    auto* localized=new wxButton(page[General],wxID_ANY,"Edit text...");
+    form[General]->Add(new wxStaticText(page[General],wxID_ANY,"Name translations"),0,wxALIGN_CENTER_VERTICAL);form[General]->Add(localized,0);
+    localized->Bind(wxEVT_UPDATE_UI,[this](wxUpdateUIEvent& e){e.Enable(model_!=nullptr);});
+    localized->Bind(wxEVT_BUTTON,[this](wxCommandEvent&){try {
+        if(!applyPending())return;
+        const auto* source=model_->gff().root()->GetFieldByLabel("Name");
+        const auto current=source?dynamic_cast<const neogff::GffLocalizedStringField&>(*source):neogff::GffLocalizedStringField("Name",0xffffffffu);
+        neoloc::Context context{k2_?neoloc::Game::Kotor2:neoloc::Game::Kotor1,&model_->tlk(),actions_.tlkPath(),actions_.resources()};
+        if(auto value=neoloc::edit(this,"Area name",current,std::move(context)))
+            actions_.edit("localized name",false,[&](auto& model){neoloc::assign(model,"Name",*value);});
+    }catch(const std::exception& e){wxui::showError(this,e);}});
     language_->Bind(wxEVT_CHOICE,[this](wxCommandEvent&){if(nameText_->IsModified()&&!applyName(false))return;showName();});
     for(const bool reference:{true,false}) {
         auto* control=reference?nameReference_:nameText_;

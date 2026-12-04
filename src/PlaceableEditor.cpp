@@ -1,4 +1,5 @@
 #include <gff/GffText.hpp>
+#include "NeoLocalizedText.hpp"
 #include "PlaceableEditor.hpp"
 #include "CreatureLists.hpp"
 #include "ItemListView.hpp"
@@ -81,9 +82,18 @@ ObjectEditor::ObjectEditor(wxWindow* parent,std::uint16_t type,Edit edit,Mutate 
         rows_.push_back({std::string(name).substr(0,16),type,label,kind,control,initial,k2,{},false,std::move(tooltip)});
         if(kind==Kind::LocalizedText) {
             auto* row=new wxBoxSizer(wxHORIZONTAL);row->Add(control,1,wxEXPAND);
-            auto* tlk=new wxButton(pane,wxID_ANY,"Use TLK");row->Add(tlk,0,wxLEFT,4);
-            tlk->SetToolTip("Remove the embedded English entry so the TLK reference supplies English text. Other translations are preserved.");
-            tlk->Bind(wxEVT_BUTTON,[this,name=std::string(name)](wxCommandEvent&){try {if(applyPending()) {mutate_([&](auto& model){useBlueprintTlk(model,name);},"Use TLK for "+name);refresh(*root_);}}catch(const std::exception& e){wxui::showError(this,e);}});
+            auto* localized=new wxButton(pane,wxID_ANY,"Edit text...");row->Add(localized,0,wxLEFT,4);
+            localized->SetToolTip("Edit all translations, the TLK reference and text tokens.");
+            localized->Bind(wxEVT_UPDATE_UI,[control](wxUpdateUIEvent& e){e.Enable(control->IsEnabled());});
+            localized->Bind(wxEVT_BUTTON,[this,name=std::string(name)](wxCommandEvent&){try {
+                if(!applyPending())return;
+                const auto* source=root_->GetFieldByLabel(name);
+                const auto current=source?dynamic_cast<const neogff::GffLocalizedStringField&>(*source):neogff::GffLocalizedStringField(name,0xffffffffu);
+                neoloc::Context context{game_==neomdl::model::GameVersion::Kotor1?neoloc::Game::Kotor1:neoloc::Game::Kotor2,nullptr,session_?session_->installation()->tlkPath:std::filesystem::path{},tables_.resolver};
+                if(auto value=neoloc::edit(this,wxui::toWx(name),current,std::move(context))) {
+                    mutate_([&](auto& model){neoloc::assign(model,name,*value);},"Edit localized "+name);refresh(*root_);
+                }
+            }catch(const std::exception& e){wxui::showError(this,e);}});
             layout->Add(row,0,wxALL|wxEXPAND,6);
         } else if(std::string(type)=="ResRef"&&(std::string(name)=="Conversation"||std::string(name).rfind("On",0)==0||std::string(name).rfind("Script",0)==0)) {
             auto* row=new wxBoxSizer(wxHORIZONTAL);row->Add(control,1,wxEXPAND);auto* open=new wxButton(pane,wxID_ANY,"Open...");addReferenceButton(open);open->Bind(wxEVT_UPDATE_UI,[control](wxUpdateUIEvent& event){event.Enable(control->IsEnabled());});row->Add(open,0,wxLEFT,4);layout->Add(row,0,wxALL|wxEXPAND,6);
@@ -92,7 +102,7 @@ ObjectEditor::ObjectEditor(wxWindow* parent,std::uint16_t type,Edit edit,Mutate 
     };
     const auto loc=[&](const char* field,const char* label,int page=0) {
         add(page,field,"CExoLocString",(std::string(label)+" (English)").c_str(),Kind::LocalizedText);
-        if(type_!=2027)rows_.back().control->SetToolTip("Embedded English text takes precedence over the TLK reference, even when empty. Use TLK removes only the English override. Other languages remain available in View GFF.");
+        if(type_!=2027)rows_.back().control->SetToolTip("Embedded English text takes precedence over the TLK reference, even when empty. Edit text opens all translations and the Use TLK action.");
         add(page,field,"CExoLocString",(std::string(label)+" TLK reference (-1 = none)").c_str(),Kind::LocalizedRef,-1,4294967294.0,-1);
     };
     add(0,"Tag","CExoString","Tag");
@@ -565,20 +575,6 @@ void ObjectEditor::clear() {
     if(type_==2027) {animationPicker_->Clear();animationPicker_->Disable();}
 }
 std::vector<std::filesystem::path> ObjectEditor::openPaths() const {return document_?document_->openPaths():std::vector<std::filesystem::path>{};}
-
-void useBlueprintTlk(neogff::GffModel& model,const std::string& name) {
-    auto* field=model.gff().GetFieldByLabel(name);const bool inherited=!field&&name=="DescIdentified";
-    if(inherited)field=model.gff().GetFieldByLabel("Description");
-    if(!field)return;
-    const auto& current=dynamic_cast<const neogff::GffLocalizedStringField&>(*field);
-    if(std::none_of(current.substrings.begin(),current.substrings.end(),[](const auto& text){return text.stringid==0;}))return;
-    if(inherited) {
-        auto copy=field->Clone();copy->SetLabel(name);model.gff().root()->AddField(std::move(copy));
-    }
-    auto& value=dynamic_cast<neogff::GffLocalizedStringField&>(*model.gff().GetFieldByLabel(name));
-    for(int i=int(value.substrings.size())-1;i>=0;--i)if(value.substrings[std::size_t(i)].stringid==0)value.DeleteString(i);
-    model.gff().dirty(true);
-}
 
 void editBlueprintField(neogff::GffModel& model,const std::string& path,const std::string& type,const std::string& value) {
     const auto name=path.substr(0,path.find('('));

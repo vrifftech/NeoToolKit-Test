@@ -9,7 +9,7 @@ std::vector<TemplateField> templateFields(std::uint16_t type,bool instanceOverri
     };
     const auto loc=[&](const char* group,const char* name,const char* label,const char* tip) {
         const auto english=std::string(label)+" (English)";
-        const auto embedded=std::string(tip)+" Embedded English text takes precedence over the TLK reference, even when empty. Other translations remain available in View GFF.";
+        const auto embedded=std::string(tip)+" Embedded English text takes precedence over the TLK reference, even when empty. Edit text opens all translations and the Use TLK action.";
         add(group,name,"CExoLocString",english.c_str(),embedded.c_str(),"",K::LocalizedText);
         add(group,name,"CExoLocString",(std::string(label)+" TLK reference").c_str(),"String number in dialog.tlk, used when the requested language has no embedded entry. -1 means no TLK reference.","-1",K::LocalizedRef);
     };
