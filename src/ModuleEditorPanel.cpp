@@ -191,7 +191,8 @@ public:
         root->Add(tools,0,wxEXPAND|wxALL,4);
         sourceLabel_=new wxStaticText(this,wxID_ANY,"Open a RIM/MOD archive or loose GIT, ARE or IFO resource.");
         root->Add(sourceLabel_,0,wxEXPAND|wxLEFT|wxRIGHT|wxBOTTOM,8);
-        outer_=new wxSplitterWindow(this,wxID_ANY,wxDefaultPosition,wxDefaultSize,wxSP_LIVE_UPDATE);
+        resultsSplit_=new wxSplitterWindow(this,wxID_ANY,wxDefaultPosition,wxDefaultSize,wxSP_LIVE_UPDATE);
+        outer_=new wxSplitterWindow(resultsSplit_,wxID_ANY,wxDefaultPosition,wxDefaultSize,wxSP_LIVE_UPDATE);
         auto* inspector=new wxPanel(outer_);
         auto* sidebar=new wxBoxSizer(wxVERTICAL);
         sidebar->Add(new wxStaticText(inspector,wxID_ANY,"Preview game"),0,wxALL,6);
@@ -377,7 +378,26 @@ public:
         paletteSplit->SetMinimumPaneSize(FromDIP(300));paletteSplit->SetSashGravity(1.0);
         paletteSplit->SplitVertically(split_,palette_,-FromDIP(340));
         outer_->SetMinimumPaneSize(FromDIP(190));outer_->SplitVertically(inspector,paletteSplit,FromDIP(290));
-        root->Add(outer_,1,wxEXPAND);
+        resultsTabs_=new wxNotebook(resultsSplit_,wxID_ANY);
+        for(const bool verification:{false,true}) {
+            EditorResultsPanel::Actions actions;
+            actions.activate=[this,verification](std::size_t row){
+                try {navigateResult(verification,row);}catch(const std::exception& e){wxui::showError(this,e);}
+            };
+            actions.refresh=[this,verification]{
+                try {if(verification)verifyModule();else refreshFindInstances();}catch(const std::exception& e){wxui::showError(this,e);}
+            };
+            actions.close=[this]{resultsHeight_=resultsTabs_->GetSize().y;resultsSplit_->Unsplit(resultsTabs_);};
+            auto*& panel=verification?verificationResults_:findResults_;
+            panel=new EditorResultsPanel(resultsTabs_,verification?
+                std::array<std::string,4>{"Category","Resource","Field / placement","Problem"}:
+                std::array<std::string,4>{"Type","Blueprint","Area / placement","Tag / relationship"},
+                verification?"Go to source":"Select and frame",std::move(actions));
+            resultsTabs_->AddPage(panel,verification?"Verification":"Find instances");
+        }
+        resultsTabs_->Hide();resultsSplit_->Initialize(outer_);
+        resultsHeight_=FromDIP(280);resultsSplit_->SetMinimumPaneSize(FromDIP(160));resultsSplit_->SetSashGravity(1.0);
+        root->Add(resultsSplit_,1,wxEXPAND);
         SetSizer(root);createModuleStatusBar(1);
         staging_=neoshared::erf::make_unique_temp_directory(std::filesystem::temp_directory_path(),"NeoToolKit-module");
         neomdl::ui::RenderOptions options;options.previewTriggers=true;
@@ -390,6 +410,7 @@ public:
             if(blueprintEditor_)blueprintEditor_->clear();
             cameraControls_->stopPreview();
             game_=gameChoice_->GetSelection()==0?neomdl::model::GameVersion::Kotor1:neomdl::model::GameVersion::Kotor2;
+            invalidateResults();
             install_.reset();session_.reset();
             palette_->clear();paletteSession_.reset();
             auto document=neomdl::ModelDocument::emptySceneDocument("module-editor:"+moduleName_,moduleName_,game_);
@@ -626,6 +647,7 @@ public:
     void resourceContextChanged() override {
         if(!areaControls_->applyPending())return;
         if(blueprintEditor_&&!blueprintEditor_->applyPending())return;
+        invalidateResults();
         modFolder_=context_.captureModFolder();
         const auto gameSource=session_?session_->installation()->installPath/"chitin.key":sourcePath_;
         session_=games_?games_(moduleName_,gameSource):nullptr;
@@ -866,6 +888,12 @@ private:
         setModuleMenus(menus);
     }
     void installResources(std::map<Key,Resource> resources,const std::string& title,const std::string& selectedArea={}) {
+        previewError_.clear();
+        findBlueprint_.reset();findTargets_.clear();verificationTargets_.clear();
+        resultsTabs_->SetPageText(0,"Find instances");
+        findResults_->setRows({});findResults_->invalidate("Click Refresh to find instances in this module.");
+        verificationResults_->setRows({});verificationResults_->invalidate("Click Refresh to verify this module.");
+        if(resultsSplit_->IsSplit())resultsSplit_->Unsplit(resultsTabs_);
         canvas_->setRoomConnections({});managedRoomResources_.clear();roomChoice_->Clear();roomViewActive_=false;selectedRoomEdge_.reset();
         canvas_->setWalkmeshLayers({});walkmeshes_.clear();walkmeshSnapshots_.clear();surfaceIdentity_.clear();walkmeshMaterial_->Clear();walkmeshTool_->SetSelection(0);
         placingArrival_=false;
@@ -939,6 +967,13 @@ private:
     void copyBlueprint(bool instance);
     void updateInstances();
     void findInstances(std::optional<Key> blueprint={});
+    void refreshFindInstances();
+    void showResults(EditorResultsPanel* panel) {
+        if(!resultsSplit_->IsSplit()) {resultsTabs_->Show();resultsSplit_->SplitHorizontally(outer_,resultsTabs_,-resultsHeight_);}
+        resultsTabs_->SetSelection(resultsTabs_->FindPage(panel));Layout();
+    }
+    void invalidateResults() {findResults_->invalidate();verificationResults_->invalidate();}
+    void navigateResult(bool verification,std::size_t row);
     void navigate(const Key&,const std::string& path,bool frame=true);
     void verifyModule();
     void openReference(const std::string&,std::uint16_t);
@@ -1050,6 +1085,7 @@ private:
     std::optional<ResourceDocument> sceneTemplate(const std::string& name,std::uint16_t type) const;
     bool importItemReferences(neogff::GffStruct& record,const neomdl::ResourceResolver& resolver,bool fromTemplate);
     void requestPreview() {
+        previewError_.clear();
         stopSoundPreview();previewedObjects_.clear();
         canvas_->cancelWalkmeshStroke();
         placingArrival_=false;
@@ -1094,6 +1130,7 @@ private:
         gameChoice_->Enable(loaded);
         const bool busy=canvas_->areaGizmoDragging()||canvas_->areaPolygonDragging()||canvas_->areaPolygonDrawing()||canvas_->walkmeshDragging();
         const bool editing=!requested_&&!loading_.valid()&&!busy;
+        findResults_->Enable(loaded&&!busy);verificationResults_->Enable(loaded&&!busy);
         const bool undo=!busy&&!history_.empty()&&historyIndex_>0;
         const bool redo=!busy&&!history_.empty()&&historyIndex_+1<history_.size();
         enableAction(ID_ModuleUndo,undo);
@@ -1246,6 +1283,10 @@ private:
     }
 
     wxSplitterWindow* outer_{};wxSplitterWindow* split_{};
+    wxSplitterWindow* resultsSplit_{};wxNotebook* resultsTabs_{};int resultsHeight_{};
+    EditorResultsPanel* findResults_{};EditorResultsPanel* verificationResults_{};
+    std::optional<Key> findBlueprint_;
+    std::vector<std::pair<Key,std::string>> findTargets_,verificationTargets_;
     neogff::ui::GFFEditorPanel* fields_{};
     neomdl::ui::ModelCanvas* canvas_{};
     wxStaticText* sourceLabel_{};wxChoice* areas_{};wxChoice* gameChoice_{};wxListBox* objects_{};
@@ -1527,7 +1568,18 @@ void ModuleEditor::copyBlueprint(bool instance) {
 }
 
 void ModuleEditor::findInstances(std::optional<Key> blueprint) {
+    const bool changed=findBlueprint_!=blueprint;findBlueprint_=std::move(blueprint);
+    resultsTabs_->SetPageText(0,findBlueprint_?wxui::toWx("Uses: "+findBlueprint_->first+"."+neomdl::resourceExtension(findBlueprint_->second)):wxString("Find instances"));
+    showResults(findResults_);
+    if(changed||!findResults_->current())refreshFindInstances();
+    findResults_->focusSearch();
+}
+
+void ModuleEditor::refreshFindInstances() {
+    findResults_->invalidate();
+    if(!areaControls_->applyPending())return;
     if(blueprintEditor_&&!blueprintEditor_->applyPending())return;
+    const auto blueprint=findBlueprint_;
     std::vector<EditorResult> rows;std::vector<std::pair<Key,std::string>> targets;const auto resolver=moduleResources();std::map<Key,std::string> tags;
     for(const auto& [key,resource]:resources_)if(key.second==kGit) {
         const auto& root=*resource.model->gff().root();const auto* use=root.GetFieldByLabel("UseTemplates");const bool templates=use&&use->GetString()!="0";
@@ -1556,7 +1608,16 @@ void ModuleEditor::findInstances(std::optional<Key> blueprint) {
             rows.push_back({"Cameras","",key.first+" / "+path,id?"Camera "+id->GetString():"Camera"});targets.push_back({key,path});
         }
     }
-    if(auto chosen=showEditorResults(this,blueprint?"Find blueprint uses":"Find instances",rows,{"Type","Blueprint","Area / placement","Tag / relationship"},"Select and frame"))navigate(targets[*chosen].first,targets[*chosen].second);
+    findTargets_=std::move(targets);findResults_->setRows(std::move(rows),"Placements in this module. Double-click a result to select and frame it.");
+}
+
+void ModuleEditor::navigateResult(bool verification,std::size_t row) {
+    if(!areaControls_->applyPending())return;
+    if(blueprintEditor_&&!blueprintEditor_->applyPending())return;
+    // Applying a pending edit can invalidate the list before navigation starts.
+    if(!(verification?verificationResults_:findResults_)->current())return;
+    const auto target=(verification?verificationTargets_:findTargets_).at(row);
+    navigate(target.first,target.second,!verification);
 }
 
 void ModuleEditor::navigate(const Key& key,const std::string& path,bool frame) {
@@ -1709,6 +1770,7 @@ void ModuleEditor::openReference(const std::string& name,std::uint16_t type) {
 void ModuleEditor::verifyModule() {
     if(!areaControls_->applyPending())return;
     if(blueprintEditor_&&!blueprintEditor_->applyPending())return;
+    showResults(verificationResults_);verificationResults_->invalidate();
     const auto resolver=moduleResources();std::vector<ModulePackageInput> edits,inlineSources;
     if(parentArchive_)for(const auto& [key,source]:*parentArchive_->members)edits.push_back({source,resolver});
     for(const auto& [key,resource]:resources_)edits.push_back({resource.source,resolver});
@@ -1720,8 +1782,9 @@ void ModuleEditor::verifyModule() {
         package=collectModulePackage({},localDirectory_,std::move(edits),inlineSources,resolver,game_,[&](const auto& label){progress.Pulse(wxui::toWx(label));});
     }
     auto issues=std::move(package.issues);const Key area{areaName(),kGit};
-    if(!previewError_.empty())issues.push_back({area,{},"Scene error",previewError_});
-    if(previewCurrent_) {
+    const bool sceneCurrent=previewCurrent_&&!requested_&&!loading_.valid();
+    if(!requested_&&!loading_.valid()&&!previewError_.empty())issues.push_back({area,{},"Scene error",previewError_});
+    if(sceneCurrent) {
         const auto& scene=canvas_->areaScene();
         for(const auto& p:scene.placements()) {
             const std::string list=p.kind==neomdl::AreaObjectKind::Creature?"Creature List":p.kind==neomdl::AreaObjectKind::Door?"Door List":"Placeable List";
@@ -1733,11 +1796,15 @@ void ModuleEditor::verifyModule() {
             issues.push_back({resource,{},"Resource error",dependency.resref+"."+neomdl::resourceExtension(dependency.type)+": "+dependency.error});
         }
     }
-    if(issues.empty()) {
-        wxMessageBox(previewCurrent_?"No unresolved native references or current scene diagnostics were found. Runtime-generated resource names still require in-game verification.":"No unresolved native references were found. Load or refresh the 3D view to check scene diagnostics as well.","Verify module",wxOK|wxICON_INFORMATION,this);return;
+    std::vector<EditorResult> rows;std::vector<std::pair<Key,std::string>> targets;
+    for(const auto& issue:issues) {
+        rows.push_back({issue.category,issue.resource.first+"."+neomdl::resourceExtension(issue.resource.second),issue.path,issue.message});
+        targets.push_back({issue.resource,issue.path});
     }
-    std::vector<EditorResult> rows;for(const auto& issue:issues)rows.push_back({issue.category,issue.resource.first+"."+neomdl::resourceExtension(issue.resource.second),issue.path,issue.message});
-    if(auto chosen=showEditorResults(this,"Module verification",rows,{"Category","Resource","Field / placement","Problem"},"Go to source"))navigate(issues[*chosen].resource,issues[*chosen].path,false);
+    verificationTargets_=std::move(targets);
+    verificationResults_->setRows(std::move(rows),sceneCurrent?
+        "Module references and scene '"+area.first+"' checked. Runtime-generated references still need in-game verification.":
+        "Module references checked. Load the 3D view, then refresh these results to include scene diagnostics.");
 }
 
 void ModuleEditor::refreshCameraControls() {
@@ -2106,6 +2173,7 @@ void ModuleEditor::recordEdit(const std::string& action,bool preview) {
     const bool sameTemplates=state.templates.size()==current.templates.size()&&std::equal(state.templates.begin(),state.templates.end(),current.templates.begin(),
         [](const auto& a,const auto& b){return a.first==b.first&&a.second.bytes==b.second.bytes;});
     if(state.bytes==current.bytes&&state.walkmeshes==current.walkmeshes&&state.imports==current.imports&&sameTemplates)return;
+    invalidateResults();
     const bool importsChanged=state.imports!=current.imports;
     bool itemsChanged;const bool blueprint=blueprintChanged(current,itemsChanged);
     const bool paletteChanged=std::any_of(resources_.begin(),resources_.end(),[&](const auto& entry){return !editableResource(entry.first.second)&&(!current.bytes.count(entry.first)||entry.second.snapshot!=current.bytes.at(entry.first));});
@@ -2117,6 +2185,7 @@ void ModuleEditor::recordEdit(const std::string& action,bool preview) {
 }
 
 void ModuleEditor::restoreEdit(std::size_t index) {
+    invalidateResults();
     canvas_->cancelWalkmeshStroke();
     canvas_->cancelAreaPolygon();
     canvas_->cancelAreaGizmo();
@@ -3741,6 +3810,7 @@ void ModuleEditor::chooseAssets() {
     const auto id=game->GetSelection()==0?neoshared::game::GameId::Kotor1:neoshared::game::GameId::Kotor2;
     auto installation=neoshared::game::inspectGameInstallation(neosettings::pathFromWx(directory->GetValue()),id);
     if(!installation)throw std::runtime_error("Choose a K1 or K2 installation containing chitin.key and its game data.");
+    invalidateResults();
     if(blueprintEditor_)blueprintEditor_->clear();
     cameraControls_->stopPreview();
     install_=std::move(installation);session_.reset();moduleName_=neomdl::resourceKey(wxui::toStd(scope->GetValue()));
@@ -3827,7 +3897,7 @@ void ModuleEditor::tick() {
             auto result=loading_.get();
             if(loadingRevision_==revision_) {
                 const bool resourcesChanged=session_!=result.session;session_=std::move(result.session);
-                if(resourcesChanged)areaControls_->resourcesChanged();
+                if(resourcesChanged) {areaControls_->resourcesChanged();invalidateResults();}
                 canvas_->installArea(std::move(result.scene),{},previewCurrent_);previewCurrent_=true;
                 if(cameraControls_->previewing())previewCamera(cameraControls_->pendingCamera());
                 applyAreaPreviewPhase();
