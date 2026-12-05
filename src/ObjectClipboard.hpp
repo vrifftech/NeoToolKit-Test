@@ -19,6 +19,8 @@ struct ObjectPaste {
 };
 
 ObjectPaste prepareObjectPaste(const ObjectClipboard&,const std::vector<std::uint8_t>& destination,
-    neomdl::model::Vec3 position,const neomdl::ResourceResolver&);
+    neomdl::model::Vec3 position,const neomdl::ResourceResolver&,float heading=0);
+void saveObjectGroup(const ObjectClipboard&,const std::filesystem::path&);
+ObjectClipboard loadObjectGroup(const std::filesystem::path&);
 
 }

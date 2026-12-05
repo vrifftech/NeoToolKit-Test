@@ -1,6 +1,8 @@
 #include "ObjectClipboard.hpp"
 #include "ObjectPalette.hpp"
 #include "ItemData.hpp"
+#include "core/ModelTransform.hpp"
+#include <cmath>
 #include <gff/AppModel.hpp>
 #include <algorithm>
 #include <cctype>
@@ -37,8 +39,42 @@ void move(Root& root,const char* x,const char* y,const char* z,neomdl::model::Ve
 }
 
 ObjectPaste prepareObjectPaste(const ObjectClipboard& clipboard,const std::vector<std::uint8_t>& destination,
-    neomdl::model::Vec3 position,const neomdl::ResourceResolver& resolve) {
+    neomdl::model::Vec3 position,const neomdl::ResourceResolver& resolve,float heading) {
     neogff::GffFile source,target;source.LoadBytes(clipboard.git);target.LoadBytes(destination);
+    const auto rotation=neomdl::planarTransform(heading);
+    const auto number=[](const Root& record,const char* label) {
+        const auto* field=dynamic_cast<const neogff::GffFloatField*>(record.GetFieldByLabel(label));return field?field->value:0.0f;
+    };
+    const auto rotatePoint=[&](Root& record,const char* x,const char* y,const char* z,bool relative) {
+        const neomdl::model::Vec3 value{number(record,x),number(record,y),number(record,z)};
+        const auto point=relative?rotation.direction(value):rotation.point(value,clipboard.center);
+        set(record,std::make_unique<neogff::GffFloatField>(x,point.x));set(record,std::make_unique<neogff::GffFloatField>(y,point.y));
+    };
+    if(heading!=0) {
+        for(const auto& kind:kObjectKinds)if(auto* list=dynamic_cast<neogff::GffList*>(source.root()->GetFieldByLabel(kind.list)))for(auto& record:list->allStructs()) {
+            rotatePoint(*record,kind.shortCoordinates?"X":"XPosition",kind.shortCoordinates?"Y":"YPosition",kind.shortCoordinates?"Z":"ZPosition",false);
+            if(kind.bearing)set(*record,std::make_unique<neogff::GffFloatField>("Bearing",number(*record,"Bearing")+heading*0.017453292519943295f));
+            else if(record->GetFieldByLabel("XOrientation")||record->GetFieldByLabel("YOrientation"))
+                rotatePoint(*record,"XOrientation","YOrientation","ZOrientation",true);
+            if(auto* geometry=dynamic_cast<neogff::GffList*>(record->GetFieldByLabel("Geometry")))for(auto& vertex:geometry->allStructs())
+                rotatePoint(*vertex,kind.type==2032?"PointX":"X",kind.type==2032?"PointY":"Y",kind.type==2032?"PointZ":"Z",true);
+            if(auto* spawns=dynamic_cast<neogff::GffList*>(record->GetFieldByLabel("SpawnPointList")))for(auto& spawn:spawns->allStructs()) {
+                rotatePoint(*spawn,"X","Y","Z",false);
+                if(spawn->GetFieldByLabel("Orientation")) {
+                    const auto a=number(*spawn,"Orientation");const auto direction=rotation.direction({std::sin(a),std::cos(a),0});
+                    set(*spawn,std::make_unique<neogff::GffFloatField>("Orientation",std::atan2(direction.x,direction.y)));
+                }
+            }
+        }
+        if(auto* cameras=dynamic_cast<neogff::GffList*>(source.root()->GetFieldByLabel("CameraList")))for(auto& camera:cameras->allStructs()) {
+            const auto& p=dynamic_cast<const neogff::GffPositionField&>(*camera->GetFieldByLabel("Position"));
+            const auto point=rotation.point({p.value[0],p.value[1],p.value[2]},clipboard.center);
+            set(*camera,std::make_unique<neogff::GffPositionField>("Position",point.x,point.y,point.z));
+            const auto& q=dynamic_cast<const neogff::GffOrientationField&>(*camera->GetFieldByLabel("Orientation"));
+            const auto facing=rotation.facing({q.value[1],q.value[2],q.value[3],q.value[0]});
+            set(*camera,std::make_unique<neogff::GffOrientationField>("Orientation",facing.w,facing.x,facing.y,facing.z));
+        }
+    }
     const bool sourceTemplates=templates(*source.root()),targetTemplates=templates(*target.root());
     const neomdl::model::Vec3 offset{position.x-clipboard.center.x,position.y-clipboard.center.y,position.z-clipboard.center.z};
     ObjectPaste result;result.resources=clipboard.dependencies.resources;
@@ -126,5 +162,71 @@ ObjectPaste prepareObjectPaste(const ObjectClipboard& clipboard,const std::vecto
         }
     }
     result.git=target.SaveBytes();return result;
+}
+
+namespace {
+template<class T> const T& groupField(const Root& root,const char* name) {
+    const auto* field=dynamic_cast<const T*>(root.GetFieldByLabel(name));
+    if(!field)throw std::runtime_error(std::string("Invalid object group field: ")+name);
+    return *field;
+}
+}
+void saveObjectGroup(const ObjectClipboard& group,const std::filesystem::path& path) {
+    neogff::GffFile file;file.NewFile("NGRP");auto& root=*file.root();
+    root.AddField(std::make_unique<neogff::GffUInt32Field>("FormatVersion",1));
+    root.AddField(std::make_unique<neogff::GffByteField>("Game",group.game==neomdl::model::GameVersion::Kotor1?1:2));
+    root.AddField(std::make_unique<neogff::GffExoStringField>("Source",group.source));
+    root.AddField(std::make_unique<neogff::GffPositionField>("Center",group.center.x,group.center.y,group.center.z));
+    root.AddField(std::make_unique<neogff::GffVoidField>("Placements",group.git));
+    auto resources=std::make_unique<neogff::GffList>("Resources");
+    for(const auto& [key,source]:group.dependencies.resources) {
+        auto item=std::make_unique<Root>();item->typeid_=0;
+        item->AddField(std::make_unique<neogff::GffResRefField>("ResRef",key.first));
+        item->AddField(std::make_unique<neogff::GffWordField>("ResType",key.second));
+        item->AddField(std::make_unique<neogff::GffVoidField>("Data",source.bytes));resources->AddStruct(std::move(item));
+    }
+    root.AddField(std::move(resources));auto issues=std::make_unique<neogff::GffList>("Issues");
+    for(const auto& issue:group.dependencies.issues) {
+        auto item=std::make_unique<Root>();item->typeid_=0;
+        item->AddField(std::make_unique<neogff::GffResRefField>("ResRef",issue.resource.first));
+        item->AddField(std::make_unique<neogff::GffWordField>("ResType",issue.resource.second));
+        item->AddField(std::make_unique<neogff::GffExoStringField>("Path",issue.path));
+        item->AddField(std::make_unique<neogff::GffExoStringField>("Category",issue.category));
+        item->AddField(std::make_unique<neogff::GffExoStringField>("Message",issue.message));issues->AddStruct(std::move(item));
+    }
+    root.AddField(std::move(issues));file.SaveFile(path);
+}
+ObjectClipboard loadObjectGroup(const std::filesystem::path& path) {
+    neogff::GffFile file;file.LoadFile(path);
+    if(file.filetype()!="NGRP")throw std::runtime_error("This file is not a NeoToolKit object group.");
+    const auto& root=*file.root();
+    if(groupField<neogff::GffUInt32Field>(root,"FormatVersion").value!=1)throw std::runtime_error("Unsupported object group version.");
+    const auto game=groupField<neogff::GffByteField>(root,"Game").value;
+    if(game!=1&&game!=2)throw std::runtime_error("Invalid object group game.");
+    ObjectClipboard group;group.game=game==1?neomdl::model::GameVersion::Kotor1:neomdl::model::GameVersion::Kotor2;
+    group.source=groupField<neogff::GffExoStringField>(root,"Source").GetString();
+    const auto& center=groupField<neogff::GffPositionField>(root,"Center").value;group.center={center[0],center[1],center[2]};
+    if(!std::isfinite(center[0])||!std::isfinite(center[1])||!std::isfinite(center[2]))throw std::runtime_error("Invalid object group center.");
+    group.git=groupField<neogff::GffVoidField>(root,"Placements").data;
+    neogff::GffFile git;git.LoadBytes(group.git);
+    if(git.filetype()!="GIT")throw std::runtime_error("Object group placements are not a GIT resource.");
+    std::size_t count=0;
+    for(const auto& kind:kObjectKinds)if(git.root()->GetFieldByLabel(kind.list))count+=groupField<neogff::GffList>(*git.root(),kind.list).count();
+    if(git.root()->GetFieldByLabel("CameraList"))for(const auto& camera:groupField<neogff::GffList>(*git.root(),"CameraList").allStructs()) {
+        groupField<neogff::GffPositionField>(*camera,"Position");groupField<neogff::GffOrientationField>(*camera,"Orientation");groupField<neogff::GffIntField>(*camera,"CameraID");++count;
+    }
+    if(count==0)throw std::runtime_error("The saved group contains no placements.");
+    for(const auto& item:groupField<neogff::GffList>(root,"Resources").allStructs()) {
+        const Key key{neomdl::resourceKey(groupField<neogff::GffResRefField>(*item,"ResRef").GetString()),groupField<neogff::GffWordField>(*item,"ResType").value};
+        neoshared::ResourceDocument resource;resource.fileName=key.first+"."+neomdl::resourceExtension(key.second);
+        resource.identity="object-group:"+neoshared::pathToUtf8(path)+":"+resource.fileName;
+        resource.sourceDescription="Saved group: "+neoshared::pathToUtf8(path);resource.protectedInputs={path};
+        resource.type=key.second;resource.bytes=groupField<neogff::GffVoidField>(*item,"Data").data;
+        if(!group.dependencies.resources.emplace(key,std::move(resource)).second)throw std::runtime_error("Duplicate resource in object group: "+key.first);
+    }
+    for(const auto& item:groupField<neogff::GffList>(root,"Issues").allStructs())group.dependencies.issues.push_back({
+        {groupField<neogff::GffResRefField>(*item,"ResRef").GetString(),groupField<neogff::GffWordField>(*item,"ResType").value},
+        groupField<neogff::GffExoStringField>(*item,"Path").GetString(),groupField<neogff::GffExoStringField>(*item,"Category").GetString(),groupField<neogff::GffExoStringField>(*item,"Message").GetString()});
+    return group;
 }
 }
