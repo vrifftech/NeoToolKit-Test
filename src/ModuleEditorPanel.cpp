@@ -24,6 +24,7 @@
 #include "core/ModelTransform.hpp"
 #include <twoda/TwoDAFile.hpp>
 #include "NeoViewState.hpp"
+#include "NeoSettings.hpp"
 #include <neoshared/bif/LooseArchiveCatalog.hpp>
 #include <neoshared/erf/Archive.hpp>
 #include <wx/choice.h>
@@ -41,6 +42,7 @@
 #include <wx/wrapsizer.h>
 #include <wx/wx.h>
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -64,7 +66,8 @@ enum {ID_OpenModule=wxID_HIGHEST+24000,ID_ModuleAssets,ID_RefreshArea,
       ID_PlaceArrival,ID_LinkTransition,ID_UpdateArchive,ID_ParentArchive,ID_InstanceOverrides,ID_SaveArea,
       ID_GitProperties,ID_EncounterSpawns,ID_ReplaceTemplate,ID_ViewGff,ID_FindInstance,ID_DisplayFilters,ID_EditPlacement,ID_CommonProperties,ID_AddPalette,ID_Inventory,ID_Conversation,
       ID_ModuleMenu,ID_ObjectMenu,ID_ViewMenu,ID_PreviewMenu,ID_CopyObjects,ID_CutObjects,ID_PasteObjects,
-      ID_PreviewObject,ID_AuditionSound,ID_StopSound,ID_RestorePreviews,ID_SaveGroup,ID_ModuleHistory};
+      ID_PreviewObject,ID_AuditionSound,ID_StopSound,ID_RestorePreviews,ID_SaveGroup,ID_ModuleHistory,
+      ID_ViewInspector,ID_ViewPalette,ID_ViewResults,ID_FocusViewport,ID_ResetLayout};
 
 bool editableResource(std::uint16_t type) {return type==kAre||type==kIfo||type==kGit;}
 Key resourceKey(const ResourceDocument& source) {
@@ -380,11 +383,11 @@ public:
         canvas_=new neomdl::ui::ModelCanvas(viewport);viewBox->Add(canvas_,1,wxEXPAND);viewport->SetSizer(viewBox);
         palette_->installDropTarget(canvas_,[this](wxPoint point){return dropObject(point);},[this]{return canPlaceObject();});
         createFields();
-        split_->SetMinimumPaneSize(FromDIP(260));split_->SetSashGravity(0.55);
-        split_->SplitVertically(viewport,fields_,FromDIP(520));
+        split_->SetMinimumPaneSize(FromDIP(260));split_->SetSashGravity(1.0);
+        fields_->Hide();split_->Initialize(viewport);
         paletteSplit->SetMinimumPaneSize(FromDIP(300));paletteSplit->SetSashGravity(1.0);
-        paletteSplit->SplitVertically(split_,paletteHost,-FromDIP(340));
-        outer_->SetMinimumPaneSize(FromDIP(190));outer_->SplitVertically(inspector,paletteSplit,FromDIP(290));
+        paletteHost->Hide();paletteSplit->Initialize(split_);
+        outer_->SetMinimumPaneSize(FromDIP(190));inspector->Hide();outer_->Initialize(paletteSplit);
         resultsTabs_=new wxNotebook(resultsSplit_,wxID_ANY);
         for(const bool verification:{false,true}) {
             EditorResultsPanel::Actions actions;
@@ -394,7 +397,7 @@ public:
             actions.refresh=[this,verification]{
                 try {if(verification)verifyModule();else refreshFindInstances();}catch(const std::exception& e){wxui::showError(this,e);}
             };
-            actions.close=[this]{resultsHeight_=resultsTabs_->GetSize().y;resultsSplit_->Unsplit(resultsTabs_);};
+            actions.close=[this]{showPane(ResultsPane,false);};
             auto*& panel=verification?verificationResults_:findResults_;
             panel=new EditorResultsPanel(resultsTabs_,verification?
                 std::array<std::string,4>{"Category","Resource","Field / placement","Problem"}:
@@ -419,12 +422,29 @@ public:
         historyList_->Bind(wxEVT_LIST_ITEM_DESELECTED,[this](wxListEvent&){updateHistoryAction();});
         historyList_->Bind(wxEVT_LIST_ITEM_ACTIVATED,[this](wxListEvent&){restoreHistorySelection();});
         historyRestore_->Bind(wxEVT_BUTTON,[this](wxCommandEvent&){restoreHistorySelection();});
-        hideHistory->Bind(wxEVT_BUTTON,[this](wxCommandEvent&){resultsHeight_=resultsTabs_->GetSize().y;resultsSplit_->Unsplit(resultsTabs_);});
+        hideHistory->Bind(wxEVT_BUTTON,[this](wxCommandEvent&){showPane(ResultsPane,false);});
         updateHistoryAction();
         resultsTabs_->Hide();resultsSplit_->Initialize(outer_);
-        resultsHeight_=FromDIP(280);resultsSplit_->SetMinimumPaneSize(FromDIP(160));resultsSplit_->SetSashGravity(1.0);
+        resultsSplit_->SetMinimumPaneSize(FromDIP(160));resultsSplit_->SetSashGravity(1.0);
         root->Add(resultsSplit_,1,wxEXPAND);
         SetSizer(root);createModuleStatusBar(1);
+        panes_={{{resultsSplit_,resultsTabs_,"Results",ID_ViewResults},
+                 {outer_,inspector,"Inspector",ID_ViewInspector},
+                 {paletteSplit,paletteHost,"Palette",ID_ViewPalette},
+                 {split_,fields_,"GFF",ID_ViewGff}}};
+        for(std::size_t i=0;i<panes_.size();++i) {
+            auto& pane=panes_[i];const auto key=layoutKey(pane);
+            pane.extent=transitionDestination_?paneDefaults_[i]:int(layoutSettings_.readDouble(key+"/Size",paneDefaults_[i]));
+            const bool visible=i==InspectorPane||i==PalettePane;
+            pane.visible=transitionDestination_?visible:layoutSettings_.readBool(key+"/Visible",visible);
+            pane.splitter->Bind(wxEVT_SPLITTER_SASH_POS_CHANGED,[this,i](wxSplitterEvent& event){
+                if(applyingLayout_||viewportFocus_)return;
+                auto& pane=panes_[i];const auto size=pane.splitter->GetClientSize();
+                const int position=event.GetSashPosition();
+                pane.extent=ToDIP(i==InspectorPane?position:(i==ResultsPane?size.y:size.x)-position);
+                if(!transitionDestination_)layoutSettings_.writeDouble(layoutKey(pane)+"/Size",pane.extent);
+            });
+        }
         staging_=neoshared::erf::make_unique_temp_directory(std::filesystem::temp_directory_path(),"NeoToolKit-module");
         neomdl::ui::RenderOptions options;options.previewTriggers=true;
         canvas_->setOptions(options);
@@ -464,7 +484,6 @@ public:
         const auto snapping=[this](wxCommandEvent&){updateSnapping();};
         gridSnap_->Bind(wxEVT_CHOICE,snapping);rotationSnap_->Bind(wxEVT_CHOICE,snapping);walkmeshSnap_->Bind(wxEVT_CHECKBOX,snapping);
         objectTabs_->Bind(wxEVT_NOTEBOOK_PAGE_CHANGED,[this](wxBookCtrlEvent& event){
-            if(objectTabs_->GetCurrentPage()==areaControls_)showFields(false);
             if(objectTabs_->GetCurrentPage()==walkmeshPage_||objectTabs_->GetCurrentPage()==roomsPage_||objectTabs_->GetCurrentPage()==cameraControls_)stopPainting();
             if(objectTabs_->GetCurrentPage()==walkmeshPage_||objectTabs_->GetCurrentPage()==roomsPage_) {cameraControls_->stopPreview();canvas_->useViewerCamera(false);}
             placingArrival_=false;canvas_->cancelAreaGizmo();canvas_->cancelWalkmeshStroke();configureWalkmesh();updateSnapping();updateActions();
@@ -555,12 +574,12 @@ public:
         groups_->Bind(EVT_GROUP_CHANGED,[this](wxCommandEvent&){
             if(!groupMode())return;
             canvas_->setAreaPlacementModels(groups_->models(),groups_->outlines());
-            if(painting()) {placingArrival_=false;canvas_->cancelAreaGizmo();objectTabs_->SetSelection(0);showFields(false);}
+            if(painting()) {placingArrival_=false;canvas_->cancelAreaGizmo();objectTabs_->SetSelection(0);}
             updateActions();
         });
         palette_->Bind(EVT_OBJECT_PLACEMENT_MODE,[this](wxCommandEvent&){
             if(groupMode())return;
-            if(painting()) {placingArrival_=false;canvas_->cancelAreaGizmo();objectTabs_->SetSelection(0);showFields(false);}
+            if(painting()) {placingArrival_=false;canvas_->cancelAreaGizmo();objectTabs_->SetSelection(0);}
             else canvas_->setAreaPlacementPreview({});
             updateActions();
         });
@@ -583,7 +602,7 @@ public:
         });
         canvas_->Bind(neomdl::ui::EVT_AREA_POLYGON,[this](neomdl::ui::AreaPolygonEvent& event){polygonChanged(event);});
         palette_->Bind(EVT_TRIGGER_POLYGON_REQUESTED,[this](wxCommandEvent&){
-            try {objectTabs_->SetSelection(0);showFields(false);beginTriggerDrawing(true);}catch(const std::exception& e){wxui::showError(this,e);}
+            try {objectTabs_->SetSelection(0);beginTriggerDrawing(true);}catch(const std::exception& e){wxui::showError(this,e);}
         });
         canvas_->Bind(wxEVT_LEFT_DOWN,[this](wxMouseEvent& event){
             contextClick_.reset();
@@ -643,6 +662,7 @@ public:
         Bind(wxEVT_UPDATE_UI,[this](wxUpdateUIEvent& e){e.Enable(canCopyObjects());},ID_CutObjects);
         Bind(wxEVT_UPDATE_UI,[this](wxUpdateUIEvent& e){e.Enable(canPasteObjects());},ID_PasteObjects);
         Bind(wxEVT_CHAR_HOOK,[this](wxKeyEvent& e){
+            if(e.GetKeyCode()==WXK_F11&&!e.HasAnyModifiers()) {focusViewport(!viewportFocus_);return;}
             if(e.ControlDown()&&!e.AltDown()&&!e.ShiftDown()&&(wxWindow::FindFocus()==canvas_||wxWindow::FindFocus()==objects_)) {
                 const int id=e.GetKeyCode()=='C'?ID_CopyObjects:e.GetKeyCode()=='X'?ID_CutObjects:e.GetKeyCode()=='V'?int(ID_PasteObjects):int(wxID_NONE);
                 if(id!=wxID_NONE) {if(id==ID_PasteObjects?canPasteObjects():canCopyObjects()) {wxCommandEvent action(wxEVT_MENU,id);command(action);}return;}
@@ -651,6 +671,7 @@ public:
         });
         Bind(wxEVT_TIMER,[this](wxTimerEvent&){tick();});timer_.Start(33);
         updateActions();
+        CallAfter([this]{applyLayout();});
     }
     ~ModuleEditor() override {
         timer_.Stop();cancel_->store(true);soundCancel_->store(true);
@@ -678,8 +699,8 @@ public:
             areas_->GetEventHandler()->ProcessEvent(event);
         }
         if(key.second==kAre) {
+            showPane(InspectorPane,true);
             objectTabs_->SetSelection(objectTabs_->FindPage(areaControls_));
-            showFields(false);
         }
         return fields_->activateResource(identity);
     }
@@ -915,8 +936,13 @@ private:
         objects->Append(ID_GitProperties,"GIT Settings...");
         menus->Append(objects,"Objects");
         auto* view=new wxMenu;view->Append(ID_FrameArea,"Frame Area");view->Append(ID_RefreshArea,"Refresh 3D Preview");
-        view->Append(ID_DisplayFilters,"Display Filters...");view->AppendCheckItem(ID_ViewGff,"View GFF");
+        view->Append(ID_DisplayFilters,"Display Filters...");
+        view->AppendSeparator();view->AppendCheckItem(ID_ViewInspector,"Inspector");
+        view->AppendCheckItem(ID_ViewPalette,"Object Palette");view->AppendCheckItem(ID_ViewGff,"View GFF");
+        view->AppendCheckItem(ID_ViewResults,"Results");
         view->Append(ID_ModuleHistory,"History...","Show the module's undo and redo history.");
+        view->AppendSeparator();view->AppendCheckItem(ID_FocusViewport,"Focus Viewport\tF11","Temporarily hide the surrounding panes; toggle again to restore them.");
+        view->Append(ID_ResetLayout,"Reset Layout","Restore the default pane sizes and visibility.");
         menus->Append(view,"View");
         auto* preview=new wxMenu;preview->Append(ID_PreviewObject,"Selected Object State...");
         preview->Append(ID_AuditionSound,"Play Selected Sound Sample...");preview->Append(ID_StopSound,"Stop Sound");
@@ -937,7 +963,6 @@ private:
         resultsTabs_->SetPageText(0,"Find instances");
         findResults_->setRows({});findResults_->invalidate("Click Refresh to find instances in this module.");
         verificationResults_->setRows({});verificationResults_->invalidate("Click Refresh to verify this module.");
-        if(resultsSplit_->IsSplit())resultsSplit_->Unsplit(resultsTabs_);
         canvas_->setRoomConnections({});managedRoomResources_.clear();roomChoice_->Clear();roomViewActive_=false;selectedRoomEdge_.reset();
         canvas_->setWalkmeshLayers({});walkmeshes_.clear();walkmeshSnapshots_.clear();surfaceIdentity_.clear();walkmeshMaterial_->Clear();walkmeshTool_->SetSelection(0);
         placingArrival_=false;
@@ -972,7 +997,7 @@ private:
         parentBytes_=savedBytes_;
         rebuildObjects();activateAreaResource();selecting_=false;
         history_.push_back(captureEdit());refreshHistory();refreshAreaControls();setAppearance(dark_,scale_);updateActions();
-        showFields(false);objectTabs_->SetSelection(0);
+        objectTabs_->SetSelection(0);
         setModuleStatusText("Module loaded. Edit a field or choose Game resources to load the 3D view.");
     }
     std::string areaName() const {return wxui::toStd(areas_->GetStringSelection());}
@@ -1013,7 +1038,7 @@ private:
     void findInstances(std::optional<Key> blueprint={});
     void refreshFindInstances();
     void showResults(wxWindow* panel) {
-        if(!resultsSplit_->IsSplit()) {resultsTabs_->Show();resultsSplit_->SplitHorizontally(outer_,resultsTabs_,-resultsHeight_);}
+        showPane(ResultsPane,true);
         resultsTabs_->SetSelection(resultsTabs_->FindPage(panel));Layout();
     }
     void invalidateResults() {findResults_->invalidate();verificationResults_->invalidate();}
@@ -1034,10 +1059,59 @@ private:
     void editGitSettings();
     void editEncounterSpawns();
     void replaceTemplate();
-    void showFields(bool visible) {
-        if(visible&&!split_->IsSplit()) {fields_->Show();split_->SplitVertically(split_->GetWindow1(),fields_,split_->GetClientSize().x/2);}
-        else if(!visible&&split_->IsSplit())split_->Unsplit(fields_);
-        areaControls_->setGffVisible(split_->IsSplit());for(auto* menu:moduleMenuRoots_)if(auto* item=menu->FindItem(ID_ViewGff))item->Check(split_->IsSplit());Layout();
+    enum LayoutPane {ResultsPane,InspectorPane,PalettePane,GffPane};
+    struct PaneLayout {
+        wxSplitterWindow* splitter;
+        wxWindow* panel;
+        const char* name;
+        int command;
+        int extent{};
+        bool visible{};
+    };
+    static constexpr std::array<int,4> paneDefaults_={280,290,340,440};
+    static std::string layoutKey(const PaneLayout& pane) {return std::string("UI/ModuleLayout/")+pane.name;}
+    void applyLayout() {
+        applyingLayout_=true;Freeze();Layout();
+        // Parent splitters come first so each child receives its available size.
+        for(std::size_t i=0;i<panes_.size();++i) {
+            auto& pane=panes_[i];auto* splitter=pane.splitter;
+            const bool visible=pane.visible&&!viewportFocus_;
+            if(visible) {
+                const int extent=FromDIP(pane.extent);
+                if(!splitter->IsSplit()) {
+                    auto* main=splitter->GetWindow1();pane.panel->Show();
+                    if(i==InspectorPane)splitter->SplitVertically(pane.panel,main,extent);
+                    else if(i==ResultsPane)splitter->SplitHorizontally(main,pane.panel,-extent);
+                    else splitter->SplitVertically(main,pane.panel,-extent);
+                }
+                const auto size=splitter->GetClientSize();
+                const int position=i==InspectorPane?extent:(i==ResultsPane?size.y:size.x)-extent;
+                splitter->SetSashPosition(std::max(splitter->GetMinimumPaneSize(),position));
+            } else if(splitter->IsSplit())splitter->Unsplit(pane.panel);
+            splitter->UpdateSize();
+            moduleMenuRoots_[3]->Check(pane.command,visible);
+        }
+        moduleMenuRoots_[3]->Check(ID_FocusViewport,viewportFocus_);
+        areaControls_->setGffVisible(split_->IsSplit());
+        Thaw();applyingLayout_=false;
+        if(auto* focus=wxWindow::FindFocus();focus&&IsDescendant(focus)&&!focus->IsShownOnScreen())canvas_->SetFocus();
+    }
+    void showPane(LayoutPane which,bool visible) {
+        if(visible)viewportFocus_=false;
+        auto& pane=panes_[which];pane.visible=visible;applyLayout();
+        if(!transitionDestination_)layoutSettings_.writeBool(layoutKey(pane)+"/Visible",visible);
+    }
+    void showFields(bool visible) {showPane(GffPane,visible);}
+    void focusViewport(bool focus) {
+        viewportFocus_=focus;applyLayout();canvas_->SetFocus();
+    }
+    void resetLayout() {
+        viewportFocus_=false;
+        for(std::size_t i=0;i<panes_.size();++i) {
+            panes_[i].extent=paneDefaults_[i];panes_[i].visible=i==InspectorPane||i==PalettePane;
+        }
+        if(!transitionDestination_)layoutSettings_.deleteGroup("UI/ModuleLayout");
+        applyLayout();
     }
     void refreshAreaControls() {
         controlsArea_=areaName();const auto resource=resources_.find({controlsArea_,kAre});
@@ -1114,7 +1188,7 @@ private:
     bool groupMode() const {return paletteMode_->GetSelection()==1;}
     bool painting() const {return groupMode()?groups_->placing():palette_->placing();}
     void stopPainting() {palette_->stopPlacing();groups_->stopPlacing();}
-    void showBlueprintPalette() {stopPainting();paletteMode_->SetSelection(0);palettePages_->SetSelection(0);groups_->clearContext();canvas_->setAreaPlacementModel(palette_->previewModel());}
+    void showBlueprintPalette() {showPane(PalettePane,true);stopPainting();paletteMode_->SetSelection(0);palettePages_->SetSelection(0);groups_->clearContext();canvas_->setAreaPlacementModel(palette_->previewModel());}
     void setGroupResources() {if(groupMode())groups_->setContext(game_,moduleResources(),neoshared::game::findExistingPathCaseInsensitive(session_->installation()->installPath/"dialog.tlk"));else groups_->clearContext();}
     bool canPlaceObject() const {return session_&&previewCurrent_&&!requested_&&!loading_.valid()&&!cameraControls_->previewing()&&
         !canvas_->areaPolygonDrawing()&&!canvas_->areaPolygonDragging()&&resources_.count({areaName(),kGit})!=0;}
@@ -1284,7 +1358,7 @@ private:
             }
             case ID_ModuleMenu:PopupMenu(moduleMenuRoots_[0]);return;
             case ID_ObjectMenu:PopupMenu(moduleMenuRoots_[2]);return;
-            case ID_ViewMenu:moduleMenuRoots_[3]->Check(ID_ViewGff,split_->IsSplit());PopupMenu(moduleMenuRoots_[3]);return;
+            case ID_ViewMenu:PopupMenu(moduleMenuRoots_[3]);return;
             case ID_PreviewMenu:PopupMenu(moduleMenuRoots_[4]);return;
             case ID_CopyObjects:copyObjects();return;
             case ID_SaveGroup:saveGroup();return;
@@ -1295,8 +1369,13 @@ private:
             case ID_StopSound:stopSoundPreview();return;
             case ID_RestorePreviews:restorePreviews();return;
             case ID_ModuleAssets:chooseAssets();return;
-            case ID_AddObject:objectTabs_->SetSelection(0);showFields(false);if(!groupMode())palette_->focusSearch();return;
+            case ID_AddObject:showPane(PalettePane,true);objectTabs_->SetSelection(0);if(!groupMode())palette_->focusSearch();else groups_->SetFocus();return;
+            case ID_ViewInspector:showPane(InspectorPane,!outer_->IsSplit());return;
+            case ID_ViewPalette:showPane(PalettePane,!panes_[PalettePane].splitter->IsSplit());return;
+            case ID_ViewResults:showPane(ResultsPane,!resultsSplit_->IsSplit());return;
             case ID_ViewGff:showFields(!split_->IsSplit());return;
+            case ID_FocusViewport:focusViewport(!viewportFocus_);return;
+            case ID_ResetLayout:resetLayout();return;
             case ID_PlaceArrival:
                 placingArrival_=!placingArrival_;stopPainting();canvas_->cancelAreaGizmo();updateActions();return;
             case ID_LinkTransition:linkTransition();return;
@@ -1338,7 +1417,10 @@ private:
     }
 
     wxSplitterWindow* outer_{};wxSplitterWindow* split_{};
-    wxSplitterWindow* resultsSplit_{};wxNotebook* resultsTabs_{};int resultsHeight_{};
+    wxSplitterWindow* resultsSplit_{};wxNotebook* resultsTabs_{};
+    std::array<PaneLayout,4> panes_{};
+    neosettings::AppSettings layoutSettings_{"NeoToolKit-Test"};
+    bool viewportFocus_{},applyingLayout_{};
     EditorResultsPanel* findResults_{};EditorResultsPanel* verificationResults_{};
     wxPanel* historyPanel_{};wxListCtrl* historyList_{};wxButton* historyRestore_{};
     std::optional<Key> findBlueprint_;
@@ -1519,8 +1601,9 @@ void ModuleEditor::displayFilters() {
 void ModuleEditor::editPlacement() {
     const auto& p=placements_.at(selectedObject());
     if(!templateBacked(p)&&p.coordinates!=Placement::Coordinates::Entry&&p.list!="CameraList") {editBlueprint();return;}
+    showPane(InspectorPane,true);
     if(p.list=="CameraList") {objectTabs_->SetSelection(objectTabs_->FindPage(cameraControls_));return;}
-    objectTabs_->SetSelection(0);showFields(false);transform_[0]->SetFocus();
+    objectTabs_->SetSelection(0);transform_[0]->SetFocus();
     if(actionEnabled(ID_InstanceOverrides))editInstanceOverrides();
 }
 
@@ -1891,6 +1974,7 @@ void ModuleEditor::addCamera() {
     if(selectedObject()!=wxNOT_FOUND)camera.position=placements_.at(selectedObject()).position;
     auto record=std::make_unique<neogff::GffStruct>();record->typeid_=14;list.AddStruct(std::move(record));
     selectedPath_="CameraList\\"+std::to_string(camera.sourceIndex);selectedPaths_={selectedPath_};editCamera(camera,true);
+    showPane(InspectorPane,true);
     objectTabs_->SetSelection(objectTabs_->FindPage(cameraControls_));
 }
 
@@ -2768,7 +2852,7 @@ void ModuleEditor::saveGroup() {
     const auto path=neosettings::pathFromWx(dialog.GetPath());
     if(neomdl::resourceKey(neoshared::pathToUtf8(path.extension()))!=".neogroup")throw std::runtime_error("Save object groups with the .neogroup extension.");
     const auto copied=captureObjects();if(!copied)return;
-    saveObjectGroup(*copied,path);stopPainting();paletteMode_->SetSelection(1);palettePages_->SetSelection(1);if(session_)setGroupResources();groups_->addFile(path);
+    saveObjectGroup(*copied,path);showPane(PalettePane,true);stopPainting();paletteMode_->SetSelection(1);palettePages_->SetSelection(1);if(session_)setGroupResources();groups_->addFile(path);
     setModuleStatusText("Saved object group: "+neosettings::pathToWx(path));
 }
 std::shared_ptr<const ObjectClipboard> ModuleEditor::captureObjects() {
