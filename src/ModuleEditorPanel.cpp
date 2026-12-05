@@ -64,7 +64,7 @@ enum {ID_OpenModule=wxID_HIGHEST+24000,ID_ModuleAssets,ID_RefreshArea,
       ID_PlaceArrival,ID_LinkTransition,ID_UpdateArchive,ID_ParentArchive,ID_InstanceOverrides,ID_SaveArea,
       ID_GitProperties,ID_EncounterSpawns,ID_ReplaceTemplate,ID_ViewGff,ID_FindInstance,ID_DisplayFilters,ID_EditPlacement,ID_CommonProperties,ID_AddPalette,ID_Inventory,ID_Conversation,
       ID_ModuleMenu,ID_ObjectMenu,ID_ViewMenu,ID_PreviewMenu,ID_CopyObjects,ID_CutObjects,ID_PasteObjects,
-      ID_PreviewObject,ID_AuditionSound,ID_StopSound,ID_RestorePreviews,ID_SaveGroup};
+      ID_PreviewObject,ID_AuditionSound,ID_StopSound,ID_RestorePreviews,ID_SaveGroup,ID_ModuleHistory};
 
 bool editableResource(std::uint16_t type) {return type==kAre||type==kIfo||type==kGit;}
 Key resourceKey(const ResourceDocument& source) {
@@ -402,6 +402,25 @@ public:
                 verification?"Go to source":"Select and frame",std::move(actions));
             resultsTabs_->AddPage(panel,verification?"Verification":"Find instances");
         }
+        historyPanel_=new wxPanel(resultsTabs_);auto* historyBox=new wxBoxSizer(wxVERTICAL);
+        auto* historyTools=new wxBoxSizer(wxHORIZONTAL);
+        historyRestore_=new wxButton(historyPanel_,wxID_ANY,"Restore selected");historyTools->Add(historyRestore_,0,wxALL,6);
+        auto* hideHistory=new wxButton(historyPanel_,wxID_ANY,"Hide");historyTools->Add(hideHistory,0,wxALL,6);
+        historyBox->Add(historyTools,0,wxEXPAND);
+        historyList_=new wxListCtrl(historyPanel_,wxID_ANY,wxDefaultPosition,wxDefaultSize,wxLC_REPORT|wxLC_SINGLE_SEL);
+        historyList_->AppendColumn("Step",wxLIST_FORMAT_LEFT,FromDIP(65));
+        historyList_->AppendColumn("Action",wxLIST_FORMAT_LEFT,FromDIP(600));
+        historyList_->AppendColumn("State",wxLIST_FORMAT_LEFT,FromDIP(120));
+        historyBox->Add(historyList_,1,wxLEFT|wxRIGHT|wxEXPAND,6);
+        historyBox->Add(new wxStaticText(historyPanel_,wxID_ANY,
+            "Double-click a step to restore it. New edits after undo replace later steps."),0,wxALL,6);
+        historyPanel_->SetSizer(historyBox);resultsTabs_->AddPage(historyPanel_,"History");
+        historyList_->Bind(wxEVT_LIST_ITEM_SELECTED,[this](wxListEvent&){updateHistoryAction();});
+        historyList_->Bind(wxEVT_LIST_ITEM_DESELECTED,[this](wxListEvent&){updateHistoryAction();});
+        historyList_->Bind(wxEVT_LIST_ITEM_ACTIVATED,[this](wxListEvent&){restoreHistorySelection();});
+        historyRestore_->Bind(wxEVT_BUTTON,[this](wxCommandEvent&){restoreHistorySelection();});
+        hideHistory->Bind(wxEVT_BUTTON,[this](wxCommandEvent&){resultsHeight_=resultsTabs_->GetSize().y;resultsSplit_->Unsplit(resultsTabs_);});
+        updateHistoryAction();
         resultsTabs_->Hide();resultsSplit_->Initialize(outer_);
         resultsHeight_=FromDIP(280);resultsSplit_->SetMinimumPaneSize(FromDIP(160));resultsSplit_->SetSashGravity(1.0);
         root->Add(resultsSplit_,1,wxEXPAND);
@@ -896,7 +915,9 @@ private:
         objects->Append(ID_GitProperties,"GIT Settings...");
         menus->Append(objects,"Objects");
         auto* view=new wxMenu;view->Append(ID_FrameArea,"Frame Area");view->Append(ID_RefreshArea,"Refresh 3D Preview");
-        view->Append(ID_DisplayFilters,"Display Filters...");view->AppendCheckItem(ID_ViewGff,"View GFF");menus->Append(view,"View");
+        view->Append(ID_DisplayFilters,"Display Filters...");view->AppendCheckItem(ID_ViewGff,"View GFF");
+        view->Append(ID_ModuleHistory,"History...","Show the module's undo and redo history.");
+        menus->Append(view,"View");
         auto* preview=new wxMenu;preview->Append(ID_PreviewObject,"Selected Object State...");
         preview->Append(ID_AuditionSound,"Play Selected Sound Sample...");preview->Append(ID_StopSound,"Stop Sound");
         preview->AppendSeparator();preview->Append(ID_RestorePreviews,"Restore Authored Object States");menus->Append(preview,"Preview");
@@ -950,7 +971,7 @@ private:
         for(const auto& [key,resource]:resources_)savedBytes_.emplace(key,resource.snapshot);
         parentBytes_=savedBytes_;
         rebuildObjects();activateAreaResource();selecting_=false;
-        history_.push_back(captureEdit());refreshAreaControls();setAppearance(dark_,scale_);updateActions();
+        history_.push_back(captureEdit());refreshHistory();refreshAreaControls();setAppearance(dark_,scale_);updateActions();
         showFields(false);objectTabs_->SetSelection(0);
         setModuleStatusText("Module loaded. Edit a field or choose Game resources to load the 3D view.");
     }
@@ -991,7 +1012,7 @@ private:
     void updateInstances();
     void findInstances(std::optional<Key> blueprint={});
     void refreshFindInstances();
-    void showResults(EditorResultsPanel* panel) {
+    void showResults(wxWindow* panel) {
         if(!resultsSplit_->IsSplit()) {resultsTabs_->Show();resultsSplit_->SplitHorizontally(outer_,resultsTabs_,-resultsHeight_);}
         resultsTabs_->SetSelection(resultsTabs_->FindPage(panel));Layout();
     }
@@ -1052,6 +1073,11 @@ private:
     void rememberSelection();
     void recordEdit(const std::string& action,bool preview=true);
     void restoreEdit(std::size_t index);
+    bool applyPendingHistoryFields() {return areaControls_->applyPending()&&(!blueprintEditor_||blueprintEditor_->applyPending());}
+    void stepHistory(bool redo);
+    void refreshHistory();
+    void updateHistoryAction();
+    void restoreHistorySelection();
     void loadWalkmeshes();
     void configureWalkmesh();
     std::vector<neomdl::ui::WalkmeshLayer> walkmeshLayers() const;
@@ -1160,6 +1186,7 @@ private:
         const bool busy=canvas_->areaGizmoDragging()||canvas_->areaPolygonDragging()||canvas_->areaPolygonDrawing()||canvas_->walkmeshDragging();
         const bool editing=!requested_&&!loading_.valid()&&!busy;
         findResults_->Enable(loaded&&!busy);verificationResults_->Enable(loaded&&!busy);
+        historyPanel_->Enable(loaded&&!busy);enableAction(ID_ModuleHistory,loaded);updateHistoryAction();
         const bool undo=!busy&&!history_.empty()&&historyIndex_>0;
         const bool redo=!busy&&!history_.empty()&&historyIndex_+1<history_.size();
         enableAction(ID_ModuleUndo,undo);
@@ -1273,12 +1300,9 @@ private:
             case ID_PlaceArrival:
                 placingArrival_=!placingArrival_;stopPainting();canvas_->cancelAreaGizmo();updateActions();return;
             case ID_LinkTransition:linkTransition();return;
-            case ID_ModuleUndo:
-                if(areaControls_->applyPending()&&historyIndex_>0)restoreEdit(historyIndex_-1);
-                return;
-            case ID_ModuleRedo:
-                if(areaControls_->applyPending()&&historyIndex_+1<history_.size())restoreEdit(historyIndex_+1);
-                return;
+            case ID_ModuleHistory:showResults(historyPanel_);historyList_->SetFocus();return;
+            case ID_ModuleUndo:stepHistory(false);return;
+            case ID_ModuleRedo:stepHistory(true);return;
             case ID_RedrawTrigger:beginTriggerDrawing(false);return;
             case ID_FinishPolygon:canvas_->finishAreaPolygon();return;
             case ID_CancelPolygon:canvas_->cancelAreaPolygon();return;
@@ -1316,6 +1340,7 @@ private:
     wxSplitterWindow* outer_{};wxSplitterWindow* split_{};
     wxSplitterWindow* resultsSplit_{};wxNotebook* resultsTabs_{};int resultsHeight_{};
     EditorResultsPanel* findResults_{};EditorResultsPanel* verificationResults_{};
+    wxPanel* historyPanel_{};wxListCtrl* historyList_{};wxButton* historyRestore_{};
     std::optional<Key> findBlueprint_;
     std::vector<std::pair<Key,std::string>> findTargets_,verificationTargets_;
     neogff::ui::GFFEditorPanel* fields_{};
@@ -2078,7 +2103,7 @@ void ModuleEditor::showBlueprintEditor() {
             blueprintEditor_->open(2025,game_,resource.source.fileName,*blueprintRecord_,moduleResources(),session_,catalog_,localDirectory_);
         };
         actions.fields=[this]{showFields(true);fields_->activateResource(resources_.at(blueprintKey_).source.identity);fields_->refreshActiveDocument();if(!blueprintPath_.empty())fields_->selectField(blueprintPath_);fields_->SetFocus();};
-        actions.save=[this]{saveResources();};actions.package=[this]{packageModule(moduleName_);};actions.undo=[this]{restoreEdit(historyIndex_-1);};actions.redo=[this]{restoreEdit(historyIndex_+1);};
+        actions.save=[this]{saveResources();};actions.package=[this]{packageModule(moduleName_);};actions.undo=[this]{stepHistory(false);};actions.redo=[this]{stepHistory(true);};
         blueprintEditor_=new BlueprintEditor(this,std::move(actions));
     }
     blueprintEditor_->setEmbedded(!blueprintPath_.empty());
@@ -2209,10 +2234,48 @@ void ModuleEditor::recordEdit(const std::string& action,bool preview) {
     bool itemsChanged;const bool blueprint=blueprintChanged(current,itemsChanged);
     const bool paletteChanged=std::any_of(resources_.begin(),resources_.end(),[&](const auto& entry){return !editableResource(entry.first.second)&&(!current.bytes.count(entry.first)||entry.second.snapshot!=current.bytes.at(entry.first));});
     history_.erase(history_.begin()+historyIndex_+1,history_.end());
-    history_.push_back(std::move(state));++historyIndex_;
+    history_.push_back(std::move(state));++historyIndex_;refreshHistory();
     updateDirty();updateActions();
     if(blueprint)refreshBlueprintEditor(itemsChanged);
     if(importsChanged||blueprint||paletteChanged)palette_->refreshResources();
+}
+
+void ModuleEditor::refreshHistory() {
+    historyList_->Freeze();historyList_->DeleteAllItems();
+    for(std::size_t i=0;i<history_.size();++i) {
+        const auto row=historyList_->InsertItem(long(i),wxString::Format("%zu",i));
+        historyList_->SetItem(row,1,i==0?wxString("Module opened"):wxui::toWx(history_[i].action));
+        historyList_->SetItem(row,2,i==historyIndex_?"Current":i<historyIndex_?"Applied":"Undone");
+        if(i==historyIndex_)historyList_->SetItemFont(row,historyList_->GetFont().Bold());
+    }
+    historyList_->SetItemState(long(historyIndex_),wxLIST_STATE_SELECTED|wxLIST_STATE_FOCUSED,wxLIST_STATE_SELECTED|wxLIST_STATE_FOCUSED);
+    historyList_->EnsureVisible(long(historyIndex_));
+    historyList_->Thaw();updateHistoryAction();
+}
+
+void ModuleEditor::updateHistoryAction() {
+    const auto row=historyList_->GetNextItem(-1,wxLIST_NEXT_ALL,wxLIST_STATE_SELECTED);
+    historyRestore_->Enable(row!=wxNOT_FOUND&&std::size_t(row)!=historyIndex_);
+}
+
+void ModuleEditor::stepHistory(bool redo) {
+    if(!applyPendingHistoryFields())return;
+    if(redo) {if(historyIndex_+1<history_.size())restoreEdit(historyIndex_+1);}
+    else if(historyIndex_>0)restoreEdit(historyIndex_-1);
+}
+
+void ModuleEditor::restoreHistorySelection() {
+    const auto row=historyList_->GetNextItem(-1,wxLIST_NEXT_ALL,wxLIST_STATE_SELECTED);
+    if(row==wxNOT_FOUND||std::size_t(row)==historyIndex_)return;
+    const auto index=std::size_t(row),previous=historyIndex_;
+    try {
+        if(!applyPendingHistoryFields())return;
+        if(historyIndex_!=previous&&index>previous) {
+            wxMessageBox("Pending field edits replaced the redo history. Choose a state from the updated list.","History",wxOK|wxICON_INFORMATION,this);
+            return;
+        }
+        restoreEdit(index);
+    }catch(const std::exception& e){wxui::showError(this,e);}
 }
 
 void ModuleEditor::restoreEdit(std::size_t index) {
@@ -2266,7 +2329,7 @@ void ModuleEditor::restoreEdit(std::size_t index) {
     addedTemplates_=state.templates;addedTemplates_.merge(walkmeshResources);walkmeshSnapshots_=state.walkmeshes;importedTemplates_=state.imports;
     templateOrigins_=state.origins;
     inlineSources_=state.inlineSources;
-    historyIndex_=index;selectedPath_=state.path;selectedPaths_=state.selection;
+    historyIndex_=index;refreshHistory();selectedPath_=state.path;selectedPaths_=state.selection;
     const auto areaChanged=areaName()!=state.area;areas_->SetStringSelection(wxui::toWx(state.area));
     if(areaChanged) {canvas_->clearArea();previewCurrent_=false;ownerPaths_.clear();pathOwners_.clear();}
     updateDirty();fields_->activateResource(state.identity);fields_->refreshActiveDocument();rebuildObjects();refreshAreaControls();
